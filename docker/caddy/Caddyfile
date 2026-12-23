@@ -11,7 +11,8 @@
 #   - a domain, with A/AAAA records pointing at this box
 #   - ports 80 and 443 reachable from the internet (80 is used for the ACME
 #     challenge and the HTTPS redirect; Caddy handles both)
-#   - Sund running WITHOUT --tls-dir, i.e. plain HTTP on the internal network.
+#   - Sund running with --http (SUND_HTTP=1), i.e. plain HTTP on the internal
+#     network. compose.yaml sets it; without it Sund serves pinned TLS.
 #     Do not run pinned TLS behind this proxy; pick one or the other.
 #
 # Set in .env next to the compose file:

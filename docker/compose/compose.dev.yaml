@@ -30,7 +30,7 @@ name: family-beacon-dev
 
 services:
   sund-dev:
-    image: ${SUND_IMAGE:-ghcr.io/mevoc/sund:sha-5843cdd75b290f1b33ea192fcdb8cdbf47898112}
+    image: ${SUND_IMAGE:-ghcr.io/mevoc/sund:sha-3079d840da630830f72d3afe3fd756135c70ead9}
     restart: unless-stopped
     command: ["serve"]
     environment:
