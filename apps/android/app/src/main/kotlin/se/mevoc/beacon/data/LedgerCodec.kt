@@ -32,6 +32,12 @@ internal object LedgerCodec {
                 json.type(event.messageType)
                 json.deny(event.reason)
             }
+            is SendDropped -> "send_dropped".also {
+                json.type(event.messageType).put("reason", event.reason)
+            }
+            is MessageRefused -> "message_refused".also { json.put("reason", event.reason) }
+            is SessionRestarted -> "session_restarted"
+            is KeysRefused -> "keys_refused".also { json.put("reason", event.reason) }
             is ConsentChanged -> "consent_changed".also {
                 json.feature(event.feature).put("granted", event.granted)
             }
@@ -66,6 +72,10 @@ internal object LedgerCodec {
             "rejected" -> Rejected(json.reject())
             "sent" -> Sent(json.type())
             "send_refused" -> SendRefused(json.type(), json.deny())
+            "send_dropped" -> SendDropped(json.type(), json.getString("reason"))
+            "message_refused" -> MessageRefused(json.getString("reason"))
+            "session_restarted" -> SessionRestarted
+            "keys_refused" -> KeysRefused(json.getString("reason"))
             "consent_changed" -> ConsentChanged(json.feature(), json.getBoolean("granted"))
             "peer_consent" -> PeerAdvertisedConsent(json.feature(), json.getBoolean("granted"))
             "device_joined" -> DeviceJoined(json.getString("by"))

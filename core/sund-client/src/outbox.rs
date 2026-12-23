@@ -179,8 +179,14 @@ impl std::fmt::Display for DropReason {
 /// Why an entry stayed in the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeferReason {
-    /// The backend refused or was unreachable. Retried with backoff.
+    /// The server could not be reached. Retried with backoff.
     Unreachable(String),
+    /// Something answered that could not prove it is the family's server. Never
+    /// to be shown as a connectivity failure.
+    ServerIdentity(String),
+    /// The server answered, and did not take the message: a quota, an outage of
+    /// its own.
+    Refused(String),
     /// The session with this peer must be re-established before anything can be
     /// sealed for it.
     ///
@@ -199,6 +205,10 @@ impl std::fmt::Display for DeferReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreachable(detail) => write!(f, "the server could not be reached: {detail}"),
+            Self::ServerIdentity(detail) => {
+                write!(f, "the server's identity could not be verified: {detail}")
+            }
+            Self::Refused(detail) => write!(f, "the server did not take it: {detail}"),
             Self::SessionLost => write!(f, "the secure session needs re-establishing"),
             Self::PeerUnknown => write!(f, "this device's keys have not been verified yet"),
             Self::NoSession => write!(f, "no secure session with this device yet"),
@@ -495,6 +505,22 @@ impl Outbox {
         now: SystemTime,
         budget: usize,
     ) -> DrainReport {
+        self.drain_to(transport, sessions, now, budget, |_| true)
+    }
+
+    /// As [`Self::drain`], for the peers `ready` says yes to.
+    ///
+    /// Messages for the others stay as they are: not tried, and not counted as
+    /// tried. For a peer whose session is known to be unusable until its keys
+    /// have been fetched again.
+    pub fn drain_to(
+        &mut self,
+        transport: &dyn Transport,
+        sessions: &mut SessionManager,
+        now: SystemTime,
+        budget: usize,
+        ready: impl Fn(&str) -> bool,
+    ) -> DrainReport {
         let mut report = DrainReport::default();
         let seconds = unix_seconds(now);
 
@@ -517,6 +543,7 @@ impl Outbox {
         // 2. What is due, urgent first, then oldest first.
         let mut due: Vec<usize> = (0..self.entries.len())
             .filter(|&index| self.entries[index].not_before_secs <= seconds)
+            .filter(|&index| ready(&self.entries[index].peer))
             .collect();
         due.sort_by_key(|&index| {
             let entry = &self.entries[index];
@@ -552,7 +579,7 @@ impl Outbox {
                         SessionError::SessionLost { .. } => DeferReason::SessionLost,
                         SessionError::UnknownPeer(_) => DeferReason::PeerUnknown,
                         SessionError::NoSession(_) => DeferReason::NoSession,
-                        other => DeferReason::Unreachable(other.to_string()),
+                        other => DeferReason::Refused(other.to_string()),
                     };
                     report.deferred.push(Deferred {
                         id: entry.id,
@@ -609,8 +636,18 @@ impl Outbox {
                     dropped_ids.push(entry.id);
                     failed_channels.insert(entry.channel.clone(), DeferReason::NoSession);
                 }
-                Err(TransportError::Backend(detail)) => {
-                    let reason = DeferReason::Unreachable(detail);
+                Err(
+                    error @ (TransportError::ServerIdentity(_)
+                    | TransportError::Unreachable(_)
+                    | TransportError::Backend(_)),
+                ) => {
+                    let reason = match error {
+                        TransportError::ServerIdentity(detail) => {
+                            DeferReason::ServerIdentity(detail)
+                        }
+                        TransportError::Unreachable(detail) => DeferReason::Unreachable(detail),
+                        other => DeferReason::Refused(other.to_string()),
+                    };
                     report.deferred.push(Deferred {
                         id: entry.id,
                         channel: entry.channel.clone(),

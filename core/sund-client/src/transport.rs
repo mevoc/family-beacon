@@ -113,7 +113,14 @@ pub enum TransportError {
     UnknownChannel(ChannelId),
     /// The channel was retired. Retirement is one-way.
     Retired(ChannelId),
-    /// Anything backend-specific: HTTP status, socket error, ntfy cache miss.
+    /// **The backend's identity could not be verified.** Its own variant all the
+    /// way up, because the pinning contract (§8.3) forbids presenting an
+    /// intercepting network as an absent one, and a caller that only had a
+    /// string could not tell them apart.
+    ServerIdentity(String),
+    /// The backend could not be reached.
+    Unreachable(String),
+    /// Anything else backend-specific: HTTP status, ntfy cache miss.
     Backend(String),
 }
 
@@ -122,6 +129,10 @@ impl std::fmt::Display for TransportError {
         match self {
             Self::UnknownChannel(c) => write!(f, "unknown channel `{c}`"),
             Self::Retired(c) => write!(f, "channel `{c}` is retired"),
+            Self::ServerIdentity(detail) => {
+                write!(f, "the server's identity could not be verified: {detail}")
+            }
+            Self::Unreachable(detail) => write!(f, "the server could not be reached: {detail}"),
             Self::Backend(detail) => write!(f, "transport backend: {detail}"),
         }
     }

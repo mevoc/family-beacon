@@ -61,11 +61,15 @@ uniffi::setup_scaffolding!("beacon");
 
 pub mod client;
 pub mod error;
+pub mod exchange;
 pub mod ledger;
 pub mod views;
 
 pub use client::{BeaconClient, Enrolled, enroll, generate_seeds, open};
 pub use error::ClientException;
+pub use exchange::{
+    DrainedView, HeldRowView, PumpedView, ReceivedView, ReconciledView, RemovedView, ResolvedView,
+};
 pub use ledger::{
     DenyReasonView, DirectionView, FeatureView, LedgerEntryView, LedgerEventView, MessageTypeView,
     RejectReasonView, RemovalReasonView,

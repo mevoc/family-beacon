@@ -6,7 +6,10 @@ use std::time::SystemTime;
 use beacon_client::Client;
 
 use crate::error::ClientException;
-use crate::ledger::LedgerEntryView;
+use crate::exchange::{
+    DrainedView, HeldRowView, PumpedView, ReconciledView, RemovedView, ResolvedView,
+};
+use crate::ledger::{LedgerEntryView, RemovalReasonView};
 use crate::views::{MemberRowView, ProfileView, SeedsView, ServerDeviceRowView};
 
 /// A client, and the ledger entries making it produced.
@@ -29,14 +32,23 @@ pub struct Enrolled {
 /// The core is driven from WorkManager and BGTask; it owns no thread, no clock
 /// and no scheduler, which is why `now` is a parameter wherever it matters.
 ///
-/// After any call that changed state, write [`BeaconClient::snapshot`] to
-/// encrypted storage. Slice 0 has no such call — enrollment is the only mutation
-/// and it happens once — but the habit is the contract from slice 1 on.
+/// # One wake
+///
+/// 1. [`BeaconClient::drain`]
+/// 2. store the ledger entries, and [`BeaconClient::snapshot`]
+/// 3. [`BeaconClient::acknowledge`]
+/// 4. [`BeaconClient::pump_outbox`]
+/// 5. store the ledger entries, and [`BeaconClient::snapshot`]
+///
+/// The app can be killed between any two of these. Steps 3 and 4 fail with
+/// [`ClientException::State`] if something has changed since the last snapshot,
+/// because then a message could be lost for good. Store the ledger entries
+/// before the snapshot: the other way round, a crash in between leaves an event
+/// that happened and is in no log.
 #[derive(uniffi::Object)]
 pub struct BeaconClient {
-    /// The mutex is not defensive: UniFFI objects are shared and must be `Sync`,
-    /// and the methods that mutate arrive in slice 1. Putting it in now means
-    /// those land without changing the type the app already holds.
+    /// UniFFI objects are shared and must be `Sync`, and most of the calls below
+    /// change something.
     inner: Mutex<Client>,
 }
 
@@ -129,6 +141,90 @@ impl BeaconClient {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    /// Read everything that has arrived, and act on it. Sends nothing.
+    pub fn drain(&self, now: SystemTime) -> DrainedView {
+        self.locked().drain(now).into()
+    }
+
+    /// Tell the server that what [`BeaconClient::drain`] read may be deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientException::State`] if there are unsaved changes, and otherwise
+    /// whatever stopped the request. Safe to try again.
+    pub fn acknowledge(&self) -> Result<(), ClientException> {
+        Ok(self.locked().acknowledge()?)
+    }
+
+    /// Send what is queued, at most `budget` messages.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientException::State`] if there are unsaved changes. Anything else is
+    /// in [`PumpedView::interrupted`], because messages may already have gone.
+    pub fn pump_outbox(&self, now: SystemTime, budget: u32) -> Result<PumpedView, ClientException> {
+        let budget = usize::try_from(budget).unwrap_or(usize::MAX);
+        Ok(self.locked().pump_outbox(now, budget)?.into())
+    }
+
+    /// Whether something has changed since the last snapshot.
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.locked().has_unsaved_changes()
+    }
+
+    /// Queue this device's view of the family for every member it can reach.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientException::Rng`] if the platform has no secure random source.
+    pub fn sync_roster(&self, now: SystemTime) -> Result<Vec<LedgerEntryView>, ClientException> {
+        let applied = self.locked().sync_roster(now)?;
+        Ok(applied.ledger.into_iter().map(Into::into).collect())
+    }
+
+    /// Compare the server's device list with the family, and act on the result.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientException`] from asking for the list. Nothing has changed
+    /// then.
+    pub fn reconcile(&self) -> Result<ReconciledView, ClientException> {
+        Ok(self.locked().reconcile()?.into())
+    }
+
+    /// Remove a device from the family, for good. Naming this device means
+    /// leaving.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientException::Roster`] if the device is not a member, and
+    /// [`ClientException::Rng`] if the platform has no secure random source.
+    pub fn remove_device(
+        &self,
+        device_id: &str,
+        reason: RemovalReasonView,
+        now: SystemTime,
+    ) -> Result<RemovedView, ClientException> {
+        let removed = self.locked().remove_device(device_id, reason.into(), now)?;
+        Ok(removed.into())
+    }
+
+    /// Admissions waiting for this device's user.
+    pub fn held_admissions(&self) -> Vec<HeldRowView> {
+        let held = self.locked().held_admissions();
+        held.into_iter().map(Into::into).collect()
+    }
+
+    /// Let a held device in, on this user's say-so.
+    pub fn approve_admission(&self, device_id: &str) -> ResolvedView {
+        self.locked().approve_admission(device_id).into()
+    }
+
+    /// Turn a held device away.
+    pub fn deny_admission(&self, device_id: &str) -> ResolvedView {
+        self.locked().deny_admission(device_id).into()
     }
 }
 

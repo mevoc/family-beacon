@@ -51,9 +51,17 @@ use sund_client::session_store::SessionStore;
 use sund_client::sund_transport::ChannelRecord;
 
 use crate::error::ClientError;
+use crate::exchange::ExchangeState;
 
 /// The blob format version, and byte zero of every blob.
-pub const STATE_VERSION: u8 = 1;
+///
+/// Version 2 added `ClientState::exchange`. The number went up although an
+/// older build could have read the rest, because it would have dropped that part
+/// without a word: message ids already acted on, and offers still to settle.
+pub const STATE_VERSION: u8 = 2;
+
+/// The oldest version this build still reads.
+const OLDEST_VERSION: u8 = 1;
 
 /// Everything a device must carry across a restart, except the ledger and the
 /// two seeds.
@@ -80,6 +88,9 @@ pub(crate) struct ClientState {
     pub channels: Vec<ChannelRecord>,
     /// Messages that have not gone out yet. **Holds plaintext.**
     pub outbox: OutboxSnapshot,
+    /// What sending and receiving has to remember. Absent before version 2.
+    #[serde(default)]
+    pub exchange: ExchangeState,
 }
 
 /// Serialise a blob: the version byte, then the encoding.
@@ -96,7 +107,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<ClientState, ClientError> {
         detail: "the stored state is empty".to_owned(),
     })?;
 
-    if *version != STATE_VERSION {
+    if !(OLDEST_VERSION..=STATE_VERSION).contains(version) {
         // Refuse rather than guess. A blob from a newer build is the field's
         // downgrade path, and a client that tried to parse one would be deciding
         // what a format it has never seen means.

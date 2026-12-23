@@ -60,6 +60,31 @@ pub enum LedgerEvent {
         /// Why the protocol layer refused.
         reason: DenyReason,
     },
+    /// A message this device had queued will never be sent.
+    ///
+    /// `docs/FamilyBeacon-Protocol.md` → Offline behaviour: a drop is ledgered,
+    /// not only a send.
+    SendDropped {
+        /// What it was.
+        message_type: MessageType,
+        /// Why, in words that can be shown.
+        reason: String,
+    },
+    /// Something arrived that was not accepted, and there is no envelope to
+    /// blame: it could not be decrypted, or its sender is not in the family.
+    MessageRefused {
+        /// Why, in words that can be shown.
+        reason: String,
+    },
+    /// The encrypted session with a peer started over. Ordinary after a
+    /// reinstall or a lost message, and worth noticing if it keeps happening.
+    SessionRestarted,
+    /// The keys the server handed out for a peer are not the ones the family
+    /// approved, so nothing was encrypted to them.
+    KeysRefused {
+        /// Why, in words that can be shown.
+        reason: String,
+    },
     /// This device's own user changed a grant.
     ConsentChanged {
         /// The feature.

@@ -43,7 +43,8 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
   reads. With one phone and no pairing, little is exposed meanwhile. The app's own
   comparison has to go when the core's arrives: a phone the server revoked is no
   longer in the list `roster()` returns, so it would be reported as a stranger.
-- Status: open, to be closed by slice 1
+- Status: open. The core does it now (`Client::reconcile`, one log entry per
+  device); to be closed when slice 1's app calls it.
 
 ## 2026-12-23 — A failed enrollment can leave a device on the server
 - Spec: FamilyBeacon-Roster.md, Reconciliation — a device that is listed and
@@ -64,3 +65,36 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
   on a phone somebody else has had in their hands. Proposed resolution: amend
   PRIVACY.md to say what removes the log.
 - Status: open
+
+## 2026-12-23 — The session a new one replaces is kept for reading
+- Spec: FamilyBeacon-Sessions.md, Accepted limitation — "only the most recent
+  session per peer is retained", and open item 2 — "Ledger evidence should decide
+  it, not speculation."
+- Actual: one replaced session per peer is kept as well. Messages on it can still
+  be read. It is written to again only if two phones happened to open a session at
+  the same moment; then the phone with the higher device id moves to the other's.
+- Why: a test, not the ledger, gave the evidence. Two phones that open sessions at
+  the same moment each switch to the one they received, and from then on neither
+  can read the other. Relayed introductions make that ordinary: both phones have a
+  reason to write first.
+- Status: open. Proposed resolution: replace the limitation and close the item.
+
+## 2026-12-23 — A removed phone is not told by the phone that removed it
+- Spec: FamilyBeacon-Roster.md, Removal — "The removed device is told, when it is
+  reachable. It must never simply discover it has gone quiet."
+- Actual: removing a device revokes it on the server at once, which deletes its
+  queues. It finds out because the server refuses it, not from a message.
+- Why: a lost phone should be locked out now, and a message waiting in a queue
+  that is about to be deleted reaches nobody. What is lost: the server's refusal
+  does not say who did it or why. The app has to turn "the server did not accept
+  this device" into a sentence about possibly having been removed. For the same
+  reason, two phones that remove each other learn of it through the others.
+- Status: open. Proposed resolution: amend Roster.md. The alternative is to tell
+  the phone first and revoke later, except when the reason is "lost".
+
+## 2026-12-23 — The key a peer encrypts its first message to is not rotated
+- Spec: FamilyBeacon-Sessions.md, fallback-key rotation — every 7 days.
+- Actual: `sund-client` can rotate it; `beacon-client` never does.
+- Why: rotation needs a rule for when the previous key is dropped, and its timer
+  belongs with the wake schedule, which the app does not have yet.
+- Status: open, to be closed when the app wakes on a schedule

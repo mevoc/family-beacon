@@ -15,13 +15,13 @@ beacon-protocol = { path = "../beacon-protocol" }
 beacon-roster = { path = "../beacon-roster" }
 sund-client = { path = "../sund-client", default-features = false }
 
+base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
-# The platform RNG, for seed generation. The only entropy this crate takes: every
-# other random value in the stack is passed in (queue seeds) or produced by
-# vodozemac.
+# The platform RNG: the device's seeds, a seed for each end of each queue, and
+# message ids. The session layer's randomness is vodozemac's own.
 getrandom = "0.4"
 
 [features]

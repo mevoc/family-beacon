@@ -65,6 +65,10 @@
     <string name="ledger_rejected">A message from %1$s was refused: %2$s.</string>
     <string name="ledger_sent">Sent to %1$s: %2$s.</string>
     <string name="ledger_send_refused">Not sent: %1$s to %2$s, because %3$s.</string>
+    <string name="ledger_send_dropped">Never sent: %1$s to %2$s, because %3$s.</string>
+    <string name="ledger_message_refused">Something from %1$s was not accepted: %2$s.</string>
+    <string name="ledger_session_restarted">The encrypted connection with %1$s was started over.</string>
+    <string name="ledger_keys_refused">The server gave out the wrong keys for %1$s, so nothing was sent there: %2$s.</string>
     <string name="ledger_consent_granted">You turned on for %1$s: %2$s.</string>
     <string name="ledger_consent_revoked">You turned off for %1$s: %2$s.</string>
     <string name="ledger_peer_granted">%1$s turned on for you: %2$s.</string>

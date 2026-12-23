@@ -37,6 +37,37 @@ pub const SEED_BYTES: usize = 32;
 /// families of string cannot be confused by construction.
 const PICKLE_DOMAIN: &[u8] = b"family-beacon/session-pickle/v1\0";
 
+/// Bytes from the platform RNG.
+fn random<const N: usize>() -> Result<[u8; N], ClientError> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).map_err(|error| ClientError::Rng {
+        detail: error.to_string(),
+    })?;
+    Ok(bytes)
+}
+
+/// A seed for a key of its own. Every queue has one at each end, and none is
+/// ever used for two queues.
+pub(crate) fn random_seed() -> Result<[u8; SEED_BYTES], ClientError> {
+    random()
+}
+
+/// A message id: a random (version 4) UUID.
+pub(crate) fn random_id() -> Result<String, ClientError> {
+    let mut bytes = random::<16>()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
 /// A device's two Ed25519 seeds.
 ///
 /// Generated once at first run and stored by the app layer in the platform
@@ -59,24 +90,16 @@ impl std::fmt::Debug for Seeds {
 impl Seeds {
     /// Draw two fresh seeds from the platform RNG.
     ///
-    /// The only entropy this crate takes. Everything else random in the stack is
-    /// either passed in by the caller (queue seeds) or produced by vodozemac.
-    ///
     /// # Errors
     ///
     /// Returns [`ClientError::Rng`] if the platform RNG is unavailable, which is
     /// fatal rather than recoverable: there is no weaker source to fall back to
     /// and no honest way to continue without one.
     pub fn generate() -> Result<Self, ClientError> {
-        let mut device = [0u8; SEED_BYTES];
-        let mut identity = [0u8; SEED_BYTES];
-        getrandom::fill(&mut device).map_err(|error| ClientError::Rng {
-            detail: error.to_string(),
-        })?;
-        getrandom::fill(&mut identity).map_err(|error| ClientError::Rng {
-            detail: error.to_string(),
-        })?;
-        Ok(Self { device, identity })
+        Ok(Self {
+            device: random_seed()?,
+            identity: random_seed()?,
+        })
     }
 
     /// Rebuild from seeds the app layer read back out of the keystore.

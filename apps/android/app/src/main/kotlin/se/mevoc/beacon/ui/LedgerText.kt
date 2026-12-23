@@ -31,6 +31,10 @@ class LedgerText(
             is Rejected -> s(R.string.ledger_rejected, peer, why(e.reason))
             is Sent -> s(R.string.ledger_sent, peer, type(e.messageType))
             is SendRefused -> s(R.string.ledger_send_refused, type(e.messageType), peer, why(e.reason))
+            is SendDropped -> s(R.string.ledger_send_dropped, type(e.messageType), peer, e.reason)
+            is MessageRefused -> s(R.string.ledger_message_refused, peer, e.reason)
+            is SessionRestarted -> s(R.string.ledger_session_restarted, peer)
+            is KeysRefused -> s(R.string.ledger_keys_refused, peer, e.reason)
             is ConsentChanged -> s(
                 if (e.granted) R.string.ledger_consent_granted else R.string.ledger_consent_revoked,
                 peer,

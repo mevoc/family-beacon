@@ -39,7 +39,7 @@ one, it is in the wrong crate.
 | Crate | Contents |
 | --- | --- |
 | `beacon-ffi` | UniFFI scaffolding over `beacon-client`: mirror types with total `From` conversions, one exported `BeaconClient` object, and the `uniffi-bindgen` binary target. Shape translation and nothing else — when something here wants an `if`, it belongs one layer down. Builds a `cdylib` (`libbeacon_ffi.so`) for the Android ABIs. |
-| `beacon-client` | The composition of `docs/FamilyBeacon-AndroidPlan.md` → The facade crate: identity, roster, sessions, transport and outbox behind one `Client`, the versioned state blob (`open` from bytes, `snapshot` back to bytes), and one error enum the app switches on. Slice 0's surface: enrollment, persistence, and the two membership views. Pure Rust — `beacon-ffi` sits above it and is not built yet. |
+| `beacon-client` | The composition of `docs/FamilyBeacon-AndroidPlan.md` → The facade crate: identity, roster, sessions, transport and outbox behind one `Client`, the versioned state blob (`open` from bytes, `snapshot` back to bytes), and one error enum the app switches on. Enrollment, persistence, sending and receiving, introductions between members, removal, and reconciliation with the server's list. Pure Rust; `beacon-ffi` sits above it. |
 | `beacon-protocol` | Envelope codec and the v1 message-type registry, the consent state machine, the transparency ledger's vocabulary, and the receive path that binds an outcome to its ledger entry. |
 | `sund-client` | The canonical signed-request form (`sigauth`), server addresses and both transport-trust modes (`address`, `agent`), the two-plane API client (`client`), the transport port and its Sund implementation (`transport`, `sund_transport`), an in-memory implementation of the port for tests, the offline outbox (`outbox`), and the session layer: the protocol identity key and its signing domains (`identity`), canonical JSON (`canonical`), the grant-only key bundle (`bundle`), the vodozemac ratchet (`session`) and its persistence (`session_store`). |
 | `beacon-roster` | The membership state machine of `docs/FamilyBeacon-Roster.md`: device records and tombstones, vouch-based admission, removal, the churn budget, `roster_sync` merging, server-list reconciliation, mutual-eviction detection, and the initiation-address relay that grant-only bundles require. Depends on `beacon-protocol` for the wire types and on `sund-client` for identity keys and canonical JSON — no HTTP client comes with it. |
@@ -99,6 +99,16 @@ Three more, added with `beacon-client`:
   match. It is the only error in the app whose wording is a security property
   (pinning contract §8.3).
 
+Two more, added when it learned to send and receive:
+
+- **Nothing is acknowledged or sent from unsaved state.** The app can be killed
+  between any two calls. Acknowledging first would lose what was read, and sending
+  first could use an encryption key twice. `Client` refuses both until
+  `snapshot()` has been called.
+- **One member's trouble is that member's.** Keys the server cannot or will not
+  produce for one device hold up messages to that device and nothing else. Only a
+  failure of the connection itself stops a drain or a pump.
+
 And one added with `beacon-ffi`:
 
 - **The binding crate mirrors rather than re-exports.** Every type crossing the
@@ -127,11 +137,13 @@ and `System.loadLibrary` both depend on it.
 
 ## What is not here yet
 
-- **The pull paths.** `beacon-client` has no `drain()` or `pump_outbox()` yet;
-  both wait on slice 1, for reasons recorded in that crate's `lib.rs` and in
-  `docs/FamilyBeacon-AndroidPlan.md` → The API surface. The composition already
-  holds and persists sessions, channels and the outbox, so they arrive as
-  methods rather than as new state.
+- **How two phones exchange what joining needs.** `beacon-client`'s `pairing`
+  module does the rest of a join, but what the QR code and the reply contain is
+  not specified. Until it is, `beacon-ffi` does not expose the module.
+- **Sending anything a family would call content.** Every message passes the
+  consent check on its way out, and nothing can grant consent yet, so only
+  membership messages leave a device.
+- **Fallback-key rotation** in `beacon-client` (`docs/deviations.md`).
 
 ## Building
 
