@@ -11,12 +11,12 @@
     POST_NOTIFICATIONS                                  slice 4
     FOREGROUND_SERVICE / FOREGROUND_SERVICE_LOCATION    slice 3
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Reaching the family's own server. Nothing else is contacted: there is
          no analytics, no crash reporter and no third party in the data path. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!--
       allowBackup is false and stays false. The state blob holds queued message
@@ -44,6 +44,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          Compose brings in emoji2, which on startup asks the phone's font
+          provider, usually Google Play services, for an emoji font. The system
+          font is good enough, and "nothing else is contacted" has to be true.
+        -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:ignore="MissingClass"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
 
     </application>
 

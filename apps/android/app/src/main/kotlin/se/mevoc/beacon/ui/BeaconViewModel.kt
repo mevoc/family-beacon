@@ -80,8 +80,7 @@ class BeaconViewModel(
         _check.value = CheckState.Running
         viewModelScope.launch {
             _check.value = try {
-                val listed = device.serverDevices()
-                CheckState.Answered(listed.filter { !it.vouched && !it.revoked }.map { it.deviceId })
+                CheckState.Answered(device.unapprovedDevices())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

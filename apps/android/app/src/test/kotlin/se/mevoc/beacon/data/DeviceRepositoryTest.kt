@@ -48,17 +48,20 @@ class DeviceRepositoryTest {
         override fun newestFirst(): Flow<List<LedgerRow>> = flowOf(rows.reversed())
     })
 
-    private class Client : BeaconClientInterface {
+    private var listed = emptyList<ServerDeviceRowView>()
+    private var removed = emptyList<MemberRowView>()
+
+    private inner class Client : BeaconClientInterface {
         private val me = MemberRowView(
             "dev_A", "pk", "Emma’s phone", "Emma", "adult", "2026-12-23T10:00:00Z", "dev_A",
             active = true, isSelf = true,
         )
         override fun accountId() = "acc"
         override fun deviceId() = "dev_A"
-        override fun roster() = listOf(me)
+        override fun roster() = listOf(me) + removed
         override fun selfDescription() = me
         override fun serverAddress() = "sund://host:5870#pin"
-        override fun serverDevices() = emptyList<ServerDeviceRowView>()
+        override fun serverDevices() = listed
         override fun snapshot() = "snapshot".toByteArray()
     }
 
@@ -161,6 +164,30 @@ class DeviceRepositoryTest {
 
         assertTrue(device.state.value is DeviceState.Enrolled)
         assertFalse(first.contentEquals(vault.read("seeds")))
+    }
+
+    @Test
+    fun `a device nobody approved is reported, even once the server has revoked it`() = runTest {
+        val device = repository().apply { load(); enrollAsUsual() }
+        listed = listOf(
+            ServerDeviceRowView("dev_A", revoked = false, vouched = true, lastSeen = null),
+            ServerDeviceRowView("dev_X", revoked = false, vouched = false, lastSeen = null),
+            ServerDeviceRowView("dev_Y", revoked = true, vouched = false, lastSeen = null),
+        )
+        assertEquals(listOf("dev_X", "dev_Y"), device.unapprovedDevices())
+    }
+
+    @Test
+    fun `a phone the family approved and later removed is not a stranger`() = runTest {
+        val device = repository().apply { load(); enrollAsUsual() }
+        removed = listOf(
+            MemberRowView(
+                "dev_B", "pk", "Dad’s phone", "Dad", "adult", "2026-12-23T10:00:00Z", "dev_A",
+                active = false, isSelf = false,
+            ),
+        )
+        listed = listOf(ServerDeviceRowView("dev_B", revoked = true, vouched = false, lastSeen = null))
+        assertEquals(emptyList<String>(), device.unapprovedDevices())
     }
 
     @Test

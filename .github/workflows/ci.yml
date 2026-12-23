@@ -364,6 +364,13 @@ jobs:
           # each job evicting the other's.
           key: android
 
+      # Robolectric fetches its Android jar itself, at test time and without
+      # retrying, and Maven Central rate-limits shared runners.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('apps/android/gradle/libs.versions.toml') }}
+
       - uses: android-actions/setup-android@v3
         with:
           # The action's default is "tools platform-tools", and `tools` is the

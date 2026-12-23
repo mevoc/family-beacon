@@ -14,7 +14,6 @@ import uniffi.beacon.BeaconClientInterface
 import uniffi.beacon.MemberRowView
 import uniffi.beacon.ProfileView
 import uniffi.beacon.SeedsView
-import uniffi.beacon.ServerDeviceRowView
 import java.time.Clock
 
 /** What this phone is, as far as Family Beacon is concerned. */
@@ -80,8 +79,9 @@ class DeviceRepository(
      *
      *  1. Seeds are stored before the server learns the keys they make.
      *  2. The ledger is written before the state. A crash in between leaves a
-     *     log line for a founding that has to be redone, which is true. The other
-     *     order would leave a family whose founding is in no log.
+     *     log line for a founding that has to be redone, under a device id this
+     *     phone no longer has. The other order would leave a family whose
+     *     founding is in no log.
      *
      * Not cancellable: the invitation is spent once the server answers, so
      * leaving the screen must not abandon the rest.
@@ -106,9 +106,17 @@ class DeviceRepository(
             }
         }
 
-    /** What the server lists for this family, to compare with the roster. */
-    suspend fun serverDevices(): List<ServerDeviceRowView> = locked {
-        checkNotNull(client) { "not enrolled" }.serverDevices()
+    /**
+     * Devices the server lists that this family has never approved.
+     *
+     * Revoked ones count too. Otherwise a host could add a device, let it look
+     * around, revoke it, and be reported as clean. A phone the family approved
+     * and later removed is not one of these: the roster still has its row.
+     */
+    suspend fun unapprovedDevices(): List<String> = locked {
+        val client = checkNotNull(client) { "not enrolled" }
+        val approved = client.roster().map { it.deviceId }.toSet()
+        client.serverDevices().map { it.deviceId }.filterNot { it in approved }
     }
 
     private suspend fun <T> locked(block: suspend () -> T): T =

@@ -13,8 +13,12 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
   blob is a second file under the same key. Both are in `noBackupFilesDir`.
 - Why: the core needs the seeds' bytes, and a keystore key never gives its bytes
   up. Wrapping is the closest thing that works. What is lost: code running as the
-  app can read the seeds, which it could not do with a true keystore key. A copied
-  file is still useless off the phone.
+  app can read the seeds, which it could not do with a true keystore key. The
+  second layer is also gone: the plan and `CLAUDE.md` decision #11 say session
+  state in the blob stays encrypted under a key that never leaves the keystore,
+  but that key is derived from the identity seed, and the same keystore key wraps
+  both files. Whoever can unwrap the blob can unwrap the seed. A copied file is
+  still useless off the phone.
 - Status: open
 
 ## 2026-12-23 — The first phone's server address is pasted, not scanned
@@ -27,3 +31,33 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
   builds both for the pairing ceremony. Adding them early would put a permission
   in the app before the feature that needs it.
 - Status: open, to be closed by slice 1's screens
+
+## 2026-12-23 — A device nobody approved is shown, but not logged
+- Spec: FamilyBeacon-Roster.md, Reconciliation — "Do not admit. Ledger and
+  surface", and "The server's list is consulted every wake and before any new
+  pairing".
+- Actual: slice 0 compares the lists when the user presses "Check the server", and
+  shows the result until the app closes. Nothing is written to the activity log.
+- Why: applying the comparison changes roster state and produces the log entries,
+  so it belongs in the core (decision #11), and the core's first version only
+  reads. With one phone and no pairing, little is exposed meanwhile.
+- Status: open, to be closed by slice 1
+
+## 2026-12-23 — A failed enrollment can leave a device on the server
+- Spec: FamilyBeacon-Roster.md, Reconciliation — a device that is listed and
+  unknown "is the injected-device signal".
+- Actual: enrolling registers the device and then publishes its key bundle. If the
+  phone fails after the first step, the server keeps a device the phone has
+  forgotten, and the next successful enrollment reports it as one nobody approved.
+- Why: found in review. The phone still holds that attempt's seeds when it tries
+  again, so the core can revoke the leftover device then.
+- Status: open, to be fixed before a real family uses the app
+
+## 2026-12-23 — The activity log cannot be deleted in the app
+- Spec: PRIVACY.md — local data is "deletable in the app".
+- Actual: the log has no delete. Clearing the app's storage or uninstalling
+  removes it. Leaving the family is not built either.
+- Why: a log its reader can prune is worth less as a transparency log, above all
+  on a phone somebody else has had in their hands. Proposed resolution: amend
+  PRIVACY.md to say what removes the log.
+- Status: open

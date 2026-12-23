@@ -71,7 +71,7 @@ Definition of done
 **Built December 2026**, all six points, and walked through on emulators running
 Android 10 (the floor) and Android 15 against the development relay: enrollment,
 force-stop and reopen, server down, and a different server answering at the paired
-address. A physical phone has not run it yet. Two departures are in
+address. A physical phone has not run it yet. The departures are in
 `docs/deviations.md`. `apps/android/README.md` maps the code.
 
 ---

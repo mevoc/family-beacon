@@ -2,7 +2,7 @@
 <!-- Keep values/ and values-sv/ in step: StringsParityTest fails if they drift. -->
 <resources>
     <string name="next">Fortsätt</string>
-    <string name="welcome_title">Håll koll på varandra</string>
+    <string name="welcome_title">Var rädda om varandra</string>
     <string name="welcome_body">Family Beacon hjälper en familj att hålla kontakten och hitta varandra. Var och en väljer själv vad som delas och med vem, och kan alltid se det och stänga av.</string>
     <string name="welcome_server">Familjen har en egen server. Den skickar vidare krypterade meddelanden som den inte kan läsa.</string>
     <string name="not_emergency_title">Det här är ingen larmtjänst</string>
@@ -10,7 +10,7 @@
     <string name="connect_title">Anslut till er server</string>
     <string name="connect_body">Adressen och inbjudan får du av den som sköter familjens server. En inbjudan gäller en gång.</string>
     <string name="field_address">Serveradress</string>
-    <string name="field_address_hint">Börjar med sund://</string>
+    <string name="field_address_hint">Börjar med sund:// eller sund+webpki://</string>
     <string name="field_invitation">Inbjudan</string>
     <string name="you_title">Du och den här telefonen</string>
     <string name="field_person">Ditt namn</string>
@@ -20,7 +20,7 @@
     <string name="role_adult">Vuxen</string>
     <string name="role_child">Barn</string>
     <string name="role_note">Det här styr bara vilka inställningar som föreslås. Ingen får makt över någon annans telefon.</string>
-    <string name="share_note">Familjen ser namnen. Inget annat delas förrän du själv väljer det.</string>
+    <string name="share_note">Familjen ser namnen och om du är vuxen eller barn. Inget annat delas förrän du själv väljer det.</string>
     <string name="start_family">Starta familjen</string>
     <string name="connecting">Ansluter…</string>
     <string name="use_other_address">Ange en ny adress</string>
@@ -36,23 +36,23 @@
     <string name="server_checking">Kontrollerar…</string>
     <string name="server_ok">Servern svarade och listar bara telefoner som familjen har godkänt.</string>
     <string name="server_unapproved_title">Servern listar en enhet som ingen har godkänt</string>
-    <string name="server_unapproved_body">Den ingår inte i familjen och får inget från den här telefonen. Fråga den som sköter servern vad det är: %1$s</string>
+    <string name="server_unapproved_body">Den ingår inte i familjen och kan inte läsa något du delar. Den kan se att den här telefonen finns och när den senast kontaktade servern, och den kan få servern att sluta godkänna telefonen. Fråga den som sköter servern vad det är: %1$s</string>
     <string name="activity_note">Här listas varje meddelande som Family Beacon skickar eller tar emot på den här telefonen, och varje ändring i familjen.</string>
     <string name="activity_empty">Inget har hänt ännu.</string>
     <string name="unreadable_title">Familjen kan inte öppnas på den här telefonen</string>
-    <string name="unreadable_body">Det som är sparat här går inte att läsa. Inget har raderats. Om du vill börja om rensar du appens lagring i Androids inställningar och går sedan med igen med en ny inbjudan.</string>
+    <string name="unreadable_body">Det som är sparat här går inte att läsa. Inget har raderats. Om du vill börja om rensar du appens lagring i Androids inställningar och använder en ny inbjudan. Då raderas även aktivitetsloggen på den här telefonen, och det går inte att ångra.</string>
     <string name="failure_identity_title">Det här är inte servern du parkopplade med</string>
     <string name="failure_identity_body">Något svarade på serverns adress men kunde inte bevisa att det är familjens server. Telefonen avbröt innan något skickades. Någon kan avlyssna anslutningen, eller så har servern bytts ut. Fråga den som sköter den.</string>
     <string name="failure_identity_enrolling_title">Det här är inte servern som adressen hör till</string>
-    <string name="failure_identity_enrolling_body">Något svarade men kunde inte bevisa att det är rätt server. Telefonen avbröt innan något skickades, så inbjudan är oanvänd. Kontrollera att du har hela adressen och fråga den som sköter servern. Fortsätt inte på det här nätverket om adressen stämmer.</string>
+    <string name="failure_identity_enrolling_body">Något svarade men kunde inte bevisa att det är rätt server. Telefonen skickade ingenting dit och lämnade inte ut inbjudan. Kontrollera att du har hela adressen och fråga den som sköter servern. Fortsätt inte på det här nätverket om adressen stämmer.</string>
     <string name="failure_offline_title">Ingen kontakt med servern</string>
     <string name="failure_offline_body">Kontrollera att telefonen är uppkopplad och att servern är igång, och försök igen.</string>
     <string name="failure_invitation_title">Inbjudan godkändes inte</string>
-    <string name="failure_invitation_body">Den är redan använd, för gammal eller återkallad. Be om en ny.</string>
+    <string name="failure_invitation_body">Den kan vara använd, för gammal eller återkallad. Kontrollera att telefonens klocka går rätt och be sedan om en ny.</string>
     <string name="failure_removed_title">Servern godkänner inte längre den här telefonen</string>
     <string name="failure_removed_body">Den kan ha tagits bort från familjen. Fråga de andra.</string>
     <string name="failure_address_title">Det där är ingen serveradress</string>
-    <string name="failure_address_body">Kopiera hela adressen. Den börjar med sund:// och slutar oftast med en lång kod efter ett #-tecken.</string>
+    <string name="failure_address_body">Kopiera hela adressen. Den börjar med sund:// eller sund+webpki://. En som börjar med sund:// slutar också med en lång kod efter ett #-tecken.</string>
     <string name="failure_server_title">Servern kunde inte göra det</string>
     <string name="failure_server_body">Den svarade, men inte som väntat. Försök igen. Om felet är kvar kan appen eller servern behöva uppdateras.</string>
     <string name="failure_storage_title">Något gick fel på den här telefonen</string>
