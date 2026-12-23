@@ -1914,3 +1914,13 @@ fn a_signed_removal_corrects_what_a_sync_could_only_report() {
     );
     assert_eq!(roster.tombstone("dev_D").expect("kept").removed_by, "dev_C");
 }
+
+#[test]
+fn a_held_admission_can_be_set_aside_for_a_phone_in_the_room() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut roster = with_a_forged_admission_held(&alice, &bob, &device("dev_X", 61));
+    assert!(roster.forget_held("dev_X"));
+    assert!(roster.held_admissions().is_empty());
+    assert!(!roster.forget_held("dev_X"));
+}

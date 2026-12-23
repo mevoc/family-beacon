@@ -301,6 +301,40 @@ fn a_phone_can_always_leave() {
 }
 
 #[test]
+fn removing_a_phone_asks_the_server_for_nothing() {
+    // Until the app has stored it, a removal the server knows of is one nobody
+    // could account for after a crash.
+    let world = World::default();
+    let (mut alice, _bob, carol) = family_of_three(&world);
+    let before = *alice.link.requests.lock().expect("not poisoned");
+    alice.remove(&world, &carol.id(), RemovalReason::Lost);
+    assert_eq!(*alice.link.requests.lock().expect("not poisoned"), before);
+}
+
+#[test]
+fn the_log_says_who_left_even_if_somebody_else_said_so_first() {
+    let world = World::default();
+    let (mut alice, mut bob, mut carol) = family_of_three(&world);
+    let me = bob.id();
+    bob.remove(&world, &me, RemovalReason::Left);
+    bob.save();
+    bob.pump(&world);
+    alice.run(&world);
+    alice.sync(&world);
+    alice.save();
+    alice.pump(&world);
+
+    carol.ledger.clear();
+    carol.run(&world);
+    let left = LedgerEvent::DeviceRemoved {
+        removed_by: me.clone(),
+        reason: RemovalReason::Left,
+    };
+    assert_eq!(carol.count(|entry| entry.event == left), 1);
+    assert!(carol.trouble().is_empty(), "{:?}", carol.trouble());
+}
+
+#[test]
 fn leaving_does_not_wait_for_ever_on_a_phone_that_cannot_be_reached() {
     let world = World::default();
     let mut alice = world.found("Alice");

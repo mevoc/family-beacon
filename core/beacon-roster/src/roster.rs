@@ -892,6 +892,12 @@ impl Roster {
         }
     }
 
+    /// Discard a held admission because something better has come in its place:
+    /// the phone itself, in the user's hands. Returns whether there was one.
+    pub fn forget_held(&mut self, subject: &str) -> bool {
+        self.held.remove(subject).is_some()
+    }
+
     /// Deny a held admission and discard it.
     pub fn deny_held(&mut self, subject: &str) -> Applied<bool> {
         if self.held.remove(subject).is_none() {
@@ -944,7 +950,15 @@ impl Roster {
             return self.receive_removal_of_self(message, remover);
         }
 
-        if !self.is_active(remover) {
+        // Somebody's sync may have said first that this device is gone, with no
+        // word of it having left. Its own signed word for that still counts: it
+        // changes nothing but the log.
+        let explains_itself = message.subject == remover
+            && self
+                .tombstones
+                .get(remover)
+                .is_some_and(|known| known.removed_at.is_empty());
+        if !self.is_active(remover) && !explains_itself {
             let refusal = RemovalRefusal::RemoverNotActive {
                 remover: remover.to_owned(),
             };
@@ -959,7 +973,11 @@ impl Roster {
                 )],
             };
         }
-        let Some(remover_key) = self.identity_of(remover) else {
+        let recorded = self
+            .devices
+            .get(remover)
+            .and_then(|record| IdentityPublicKey::from_base64(&record.identity_pk).ok());
+        let Some(remover_key) = recorded else {
             let refusal = RemovalRefusal::BadSignature;
             return Applied {
                 outcome: Removal::Refused(refusal.clone()),

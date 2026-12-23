@@ -125,7 +125,8 @@ impl From<Applied<Reconciled>> for ReconciledView {
 /// What the user's answer to a held admission did.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ResolvedView {
-    /// Whether there was anything to answer.
+    /// After approving, whether the device is now a member. After denying,
+    /// whether there was one to deny.
     pub resolved: bool,
     /// Entries to append to the activity log.
     pub ledger: Vec<LedgerEntryView>,

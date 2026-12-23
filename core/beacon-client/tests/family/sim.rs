@@ -184,10 +184,13 @@ pub struct Link {
     pub answers_left: Mutex<Option<u32>>,
     /// A device this phone, and no other, is told has been revoked.
     pub lie_about: Mutex<Option<String>>,
+    /// How many requests this phone has made.
+    pub requests: Mutex<usize>,
 }
 
 impl HttpClient for Link {
     fn execute(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
+        *self.requests.lock().expect("not poisoned") += 1;
         let network = *self.network.lock().expect("not poisoned");
         match network {
             Network::Down => return Err(HttpError::Network("no route".to_owned())),
@@ -269,6 +272,7 @@ impl World {
             network: Mutex::default(),
             answers_left: Mutex::default(),
             lie_about: Mutex::default(),
+            requests: Mutex::default(),
         });
         let seeds = Seeds::from_parts([*phones; SEED_BYTES], [*phones + 100; SEED_BYTES]);
         (link, seeds)

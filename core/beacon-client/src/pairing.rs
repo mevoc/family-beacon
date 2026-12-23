@@ -283,6 +283,9 @@ impl Client {
         let seed = random_seed()?;
 
         let me = self.device_id().to_owned();
+        // Whatever somebody else said about this phone counts for less than the
+        // user having it in front of them.
+        self.roster.forget_held(&joiner);
         let mut applied = self.roster.receive_introduce(&vouch, &me, now);
         if matches!(applied.outcome, Admission::Held { .. }) {
             let approved = self.roster.approve_held(&joiner);

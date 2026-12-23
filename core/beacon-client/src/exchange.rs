@@ -309,8 +309,8 @@ impl Trouble {
 pub(crate) enum KeysError {
     /// Worth asking again.
     Unavailable(ClientError),
-    /// They came, and are not the ones the family approved. Or the server says
-    /// there are none, which asking again will not change.
+    /// They came, and are not the ones the family approved, or the server says
+    /// there are none. Worth a line in the log, and asking again later.
     Refused(String),
 }
 
@@ -614,7 +614,7 @@ impl Client {
                 })?;
             client.unsaved.set(true);
             ledger.extend(removal.ledger);
-            client.drop_former_members(ledger);
+            client.cut_ties(ledger);
             client.broadcast(&MessageType::RosterRemove, &removal.outcome, now, ledger)
         })
     }
@@ -1333,11 +1333,30 @@ impl Client {
 
     // --- leaving ---------------------------------------------------------------
 
-    /// Cut every tie to devices that are no longer members.
+    /// Cut every tie to devices that are no longer members, and give up the queues
+    /// they wrote to.
     ///
     /// Looks at the roster rather than at what just happened, so it covers every
     /// way out of a family, and picks up what an earlier attempt left undone.
     fn drop_former_members(&mut self, ledger: &mut Vec<LedgerEntry>) {
+        self.cut_ties(ledger);
+        for peer in self.transport.channel_ids() {
+            // An unreachable server leaves the queue standing, and the record
+            // with it, until a later call gets through.
+            if !self.roster.is_active(&peer)
+                && matches!(
+                    self.transport.retire(&peer),
+                    Ok(()) | Err(TransportError::Retired(_) | TransportError::UnknownChannel(_))
+                )
+            {
+                self.transport.forget(&peer);
+                self.unsaved.set(true);
+            }
+        }
+    }
+
+    /// The part of it that needs no server.
+    fn cut_ties(&mut self, ledger: &mut Vec<LedgerEntry>) {
         let gone = |roster: &Roster, device: &str| {
             roster
                 .record(device)
@@ -1381,15 +1400,6 @@ impl Client {
             }
             self.exchange.peers.remove(&peer);
             self.unsaved.set(true);
-
-            // An unreachable server leaves the queue standing, and the record
-            // with it, until a later call gets through.
-            if matches!(
-                self.transport.retire(&peer),
-                Ok(()) | Err(TransportError::Retired(_) | TransportError::UnknownChannel(_))
-            ) {
-                self.transport.forget(&peer);
-            }
         }
     }
 

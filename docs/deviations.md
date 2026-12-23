@@ -101,8 +101,10 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
   belongs with the wake schedule, which the app does not have yet. Until then a
   stolen phone can read any first message ever sent to it that somebody kept, and
   a host can hold a first message back for as long as it likes. A device does not
-  open the same session twice (it remembers the last 512 per peer), and two phones
-  that end up on different sessions start over within the hour.
+  open the same session twice, with two exceptions: it remembers the last 512 per
+  peer, and it forgets them when the peer is removed, so a peer let back in under
+  the same id could have old first messages replayed. Two phones that end up on
+  different sessions start over within the hour.
 - Status: open. To be closed before the first location or SOS message.
 
 ## 2026-12-23 — A queue the server has lost is not replaced
@@ -128,8 +130,9 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
 - Spec: FamilyBeacon-Roster.md, Removal — logged on every device, "naming the
   remover".
 - Actual: `roster_sync` says that a device was removed, not by whom or why. The log
-  names its sender, with the reason "removed". If the signed removal arrives later,
-  it is logged too, with the right name and reason.
+  names its sender, with the reason "removed". If the signed removal is read
+  after that, it is logged too, with the right name and reason. That includes a
+  phone's own message that it left, if it is read in the same wake.
 - Why: the wire format has no room for it. Carrying the signed removals instead
   would also make them verifiable, which they are not today.
 - Status: open, for the next revision of the wire format
@@ -150,3 +153,13 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
 - Why: the sentence is read as being about receipts. A message that is never
   removed would be read, and logged, for seven days.
 - Status: open. Proposed resolution: clarify the sentence.
+
+## 2026-12-23 — A log entry can be lost if the app is killed after a failed call
+- Spec: FamilyBeacon-Protocol.md — the log has no exemptions.
+- Actual: a call that fails has nowhere to return its entries. The core keeps them
+  in memory and returns them with the next call that succeeds. If the app is killed
+  in between, they are gone. The case that matters: the server hands out the wrong
+  keys for a phone being let in. The user is shown the error at the time.
+- Why: storing them needs the log's types to be readable as well as writable, which
+  they are not today.
+- Status: open, to be fixed with slice 1's screens
