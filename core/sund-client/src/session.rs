@@ -171,6 +171,86 @@ pub struct Decrypted {
 struct PeerState {
     keys: PeerKeys,
     session: Option<Session>,
+    replaced: Option<Replaced>,
+}
+
+/// The session the current one took over from, kept for reading.
+///
+/// Two devices can each open a session before reading the other's first message.
+/// Both then switch to the one they received, so each sends on the session the
+/// other just left. Without this, neither could read the other again.
+pub(crate) struct Replaced {
+    pub(crate) session: Session,
+    /// Whether it lost only to such a coincidence, and may become current again.
+    ///
+    /// False for a session either side gave up on purpose. Its sending half may
+    /// already have been used past the state held here, so it is only read.
+    pub(crate) resumable: bool,
+}
+
+impl std::fmt::Debug for Replaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Replaced")
+            .field("resumable", &self.resumable)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PeerState {
+    /// Make `next` current, keeping the session it replaces.
+    fn replace_session(&mut self, next: Session, resumable: bool) {
+        self.replaced = self
+            .session
+            .replace(next)
+            .map(|session| Replaced { session, resumable });
+    }
+
+    /// Read a message with whichever held session it belongs to.
+    ///
+    /// A session that cannot read a message is left as it was, so trying the
+    /// second costs the first nothing. `follow` is this side's half of a rule
+    /// that settles a coincidence: one device moves to the session the other is
+    /// using and the other stays, so the two end on the same one.
+    fn read(
+        &mut self,
+        peer: &str,
+        message: &OlmMessage,
+        follow: bool,
+    ) -> Result<Vec<u8>, SessionError> {
+        let current = match self.session.as_mut() {
+            Some(session) => match session.decrypt(message) {
+                Ok(plaintext) => return Ok(plaintext),
+                Err(error) => lost(peer, &error),
+            },
+            None => SessionError::NoSession(peer.to_owned()),
+        };
+        let Some(mut replaced) = self.replaced.take() else {
+            return Err(current);
+        };
+        let Ok(plaintext) = replaced.session.decrypt(message) else {
+            self.replaced = Some(replaced);
+            return Err(current);
+        };
+        if follow && replaced.resumable {
+            let left = self.session.replace(replaced.session);
+            self.replaced = left.map(|session| Replaced {
+                session,
+                resumable: true,
+            });
+        } else {
+            self.replaced = Some(replaced);
+        }
+        Ok(plaintext)
+    }
+
+    /// Whether `id` names a session held for this peer.
+    fn holds(&self, id: &str) -> bool {
+        self.session.as_ref().is_some_and(|s| s.session_id() == id)
+            || self
+                .replaced
+                .as_ref()
+                .is_some_and(|r| r.session.session_id() == id)
+    }
 }
 
 /// Everything a device needs to hold sessions with its family.
@@ -350,6 +430,7 @@ impl SessionManager {
             Some(state) => {
                 state.keys = keys;
                 state.session = None;
+                state.replaced = None;
             }
             None => {
                 let device_id = keys.device_id.clone();
@@ -358,6 +439,7 @@ impl SessionManager {
                     PeerState {
                         keys,
                         session: None,
+                        replaced: None,
                     },
                 );
             }
@@ -373,6 +455,9 @@ impl SessionManager {
     }
 
     /// Open an outbound session with a peer, replacing any existing one.
+    ///
+    /// The old session is still read from, so messages already on their way are
+    /// not lost, and is never written to again.
     ///
     /// Uses the peer's signed fallback key as the one-time key, which is the
     /// whole of fallback-key mode.
@@ -394,7 +479,7 @@ impl SessionManager {
                 state.keys.fallback_key,
             )
             .map_err(|error| SessionError::Olm(error.to_string()))?;
-        state.session = Some(session);
+        state.replace_session(session, false);
         Ok(())
     }
 
@@ -451,6 +536,7 @@ impl SessionManager {
             return Err(SessionError::UnknownPeer(peer.to_owned()));
         }
         let message = decode_frame(frame)?;
+        let follow = self.device_id.as_str() > peer;
         let state = self
             .peers
             .get_mut(peer)
@@ -460,19 +546,8 @@ impl SessionManager {
             OlmMessage::PreKey(pre_key) => {
                 // A pre-key message for the session we already hold is just an
                 // ordinary message the peer sent before its first ratchet step.
-                let matches_current = state
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.session_id() == pre_key.session_id());
-
-                if matches_current {
-                    let session = state
-                        .session
-                        .as_mut()
-                        .ok_or_else(|| SessionError::NoSession(peer.to_owned()))?;
-                    let plaintext = session
-                        .decrypt(&OlmMessage::PreKey(pre_key))
-                        .map_err(|error| lost(peer, &error))?;
+                if state.holds(&pre_key.session_id()) {
+                    let plaintext = state.read(peer, &OlmMessage::PreKey(pre_key), follow)?;
                     return Ok(Decrypted {
                         authenticated_sender: peer.to_owned(),
                         plaintext,
@@ -492,7 +567,13 @@ impl SessionManager {
                         &pre_key,
                     )
                     .map_err(|error| SessionError::Olm(error.to_string()))?;
-                state.session = Some(result.session);
+                // Ours was still waiting for its first answer, so theirs may have
+                // crossed it on the way rather than replaced it on purpose.
+                let crossed = state
+                    .session
+                    .as_ref()
+                    .is_some_and(|ours| !ours.has_received_message());
+                state.replace_session(result.session, crossed);
                 Ok(Decrypted {
                     authenticated_sender: peer.to_owned(),
                     plaintext: result.plaintext,
@@ -500,13 +581,7 @@ impl SessionManager {
                 })
             }
             OlmMessage::Normal(normal) => {
-                let session = state
-                    .session
-                    .as_mut()
-                    .ok_or_else(|| SessionError::NoSession(peer.to_owned()))?;
-                let plaintext = session
-                    .decrypt(&OlmMessage::Normal(normal))
-                    .map_err(|error| lost(peer, &error))?;
+                let plaintext = state.read(peer, &OlmMessage::Normal(normal), follow)?;
                 Ok(Decrypted {
                     authenticated_sender: peer.to_owned(),
                     plaintext,
@@ -522,16 +597,35 @@ impl SessionManager {
     }
 
     /// The sessions and verified keys, for [`crate::session_store`] to pickle.
-    pub(crate) fn peer_states(&self) -> impl Iterator<Item = (&str, &PeerKeys, Option<&Session>)> {
-        self.peers
-            .iter()
-            .map(|(id, state)| (id.as_str(), &state.keys, state.session.as_ref()))
+    pub(crate) fn peer_states(
+        &self,
+    ) -> impl Iterator<Item = (&str, &PeerKeys, Option<&Session>, Option<&Replaced>)> {
+        self.peers.iter().map(|(id, state)| {
+            (
+                id.as_str(),
+                &state.keys,
+                state.session.as_ref(),
+                state.replaced.as_ref(),
+            )
+        })
     }
 
-    /// Restore one peer's keys and session together.
-    pub(crate) fn restore_peer(&mut self, keys: PeerKeys, session: Option<Session>) {
+    /// Restore one peer's keys and sessions together.
+    pub(crate) fn restore_peer(
+        &mut self,
+        keys: PeerKeys,
+        session: Option<Session>,
+        replaced: Option<Replaced>,
+    ) {
         let device_id = keys.device_id.clone();
-        self.peers.insert(device_id, PeerState { keys, session });
+        self.peers.insert(
+            device_id,
+            PeerState {
+                keys,
+                session,
+                replaced,
+            },
+        );
     }
 }
 
@@ -639,6 +733,78 @@ mod tests {
             p.b.decrypt("dev_A", &third).expect("decrypts").plaintext,
             b"still here"
         );
+    }
+
+    #[test]
+    fn two_devices_that_open_a_session_at_once_end_up_on_one() {
+        // Both write before either has read, which two outboxes on one flaky
+        // network will do sooner or later. Each then holds the other's session,
+        // and without the one it replaced neither could read another word.
+        let mut p = pair();
+        let from_a = p.a.encrypt("dev_B", b"a1").expect("encrypts");
+        let from_b = p.b.encrypt("dev_A", b"b1").expect("encrypts");
+        assert_eq!(p.a.decrypt("dev_B", &from_b).expect("b1").plaintext, b"b1");
+        assert_eq!(p.b.decrypt("dev_A", &from_a).expect("a1").plaintext, b"a1");
+
+        let from_a = p.a.encrypt("dev_B", b"a2").expect("encrypts");
+        let from_b = p.b.encrypt("dev_A", b"b2").expect("encrypts");
+        assert_eq!(p.a.decrypt("dev_B", &from_b).expect("b2").plaintext, b"b2");
+        assert_eq!(p.b.decrypt("dev_A", &from_a).expect("a2").plaintext, b"a2");
+
+        let id = |m: &SessionManager, peer: &str| {
+            m.peers[peer].session.as_ref().expect("open").session_id()
+        };
+        assert_eq!(id(&p.a, "dev_B"), id(&p.b, "dev_A"), "one session, not two");
+    }
+
+    #[test]
+    fn a_session_opened_anew_does_not_lose_what_was_on_its_way() {
+        let mut p = pair();
+        let hello = p.a.encrypt("dev_B", b"hello").expect("encrypts");
+        p.b.decrypt("dev_A", &hello).expect("decrypts");
+        let reply = p.b.encrypt("dev_A", b"reply").expect("encrypts");
+        p.a.decrypt("dev_B", &reply).expect("decrypts");
+
+        // Both ways round: the side that reopens, and the side it surprises.
+        let to_a = p.b.encrypt("dev_A", b"late, to a").expect("encrypts");
+        let to_b = p.a.encrypt("dev_B", b"late, to b").expect("encrypts");
+        p.a.establish_outbound("dev_B").expect("reopens");
+        let fresh = p.a.encrypt("dev_B", b"fresh").expect("encrypts");
+
+        assert!(p.b.decrypt("dev_A", &fresh).expect("fresh").new_session);
+        assert_eq!(
+            p.a.decrypt("dev_B", &to_a).expect("late").plaintext,
+            b"late, to a"
+        );
+        assert_eq!(
+            p.b.decrypt("dev_A", &to_b).expect("late").plaintext,
+            b"late, to b"
+        );
+    }
+
+    #[test]
+    fn a_session_given_up_on_purpose_is_never_written_to_again() {
+        // The higher id is the one that follows its peer after a coincidence, so
+        // it is the one that could be talked back onto the old session.
+        let mut p = pair();
+        let hello = p.b.encrypt("dev_A", b"hello").expect("encrypts");
+        p.a.decrypt("dev_B", &hello).expect("decrypts");
+        let old = p.b.peers["dev_A"]
+            .session
+            .as_ref()
+            .expect("open")
+            .session_id();
+
+        let late = p.a.encrypt("dev_B", b"late").expect("encrypts");
+        p.b.establish_outbound("dev_A").expect("reopens");
+        p.b.decrypt("dev_A", &late).expect("still readable");
+
+        let now = p.b.peers["dev_A"]
+            .session
+            .as_ref()
+            .expect("open")
+            .session_id();
+        assert_ne!(now, old);
     }
 
     #[test]

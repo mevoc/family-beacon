@@ -33,7 +33,7 @@ use vodozemac::olm::{Account, AccountPickle, Session, SessionPickle};
 
 use crate::bundle::PeerKeys;
 use crate::identity::{IdentityKey, IdentityPublicKey};
-use crate::session::SessionManager;
+use crate::session::{Replaced, SessionManager};
 
 /// The store format version.
 pub const STORE_VERSION: u8 = 1;
@@ -104,6 +104,13 @@ pub struct StoredPeer {
     pub fallback_key_id: String,
     /// The encrypted session pickle, absent if no session was open.
     pub session: Option<String>,
+    /// The session that one took over from, also encrypted. Absent in stores
+    /// written before it was kept.
+    #[serde(default)]
+    pub replaced: Option<String>,
+    /// Whether [`Self::replaced`] may become current again.
+    #[serde(default)]
+    pub replaced_resumable: bool,
 }
 
 /// Everything the session layer needs to come back after process death.
@@ -133,13 +140,15 @@ pub struct SessionStore {
 pub fn export(manager: &SessionManager, pickle_key: &[u8; 32]) -> SessionStore {
     let peers = manager
         .peer_states()
-        .map(|(device_id, keys, session)| StoredPeer {
+        .map(|(device_id, keys, session, replaced)| StoredPeer {
             device_id: device_id.to_owned(),
             identity_pk: keys.identity.to_base64(),
             curve25519: keys.curve25519.to_base64(),
             fallback_key: keys.fallback_key.to_base64(),
             fallback_key_id: keys.fallback_key_id.clone(),
             session: session.map(|session| session.pickle().encrypt(pickle_key)),
+            replaced: replaced.map(|replaced| replaced.session.pickle().encrypt(pickle_key)),
+            replaced_resumable: replaced.is_some_and(|replaced| replaced.resumable),
         })
         .collect();
 
@@ -198,14 +207,17 @@ pub fn import(
             fallback_key: curve(&peer.fallback_key, &peer.device_id, "fallback_key")?,
             fallback_key_id: peer.fallback_key_id.clone(),
         };
-        let session = match &peer.session {
-            Some(pickle) => Some(Session::from_pickle(
-                SessionPickle::from_encrypted(pickle, pickle_key)
-                    .map_err(|error| StoreError::Undecryptable(error.to_string()))?,
-            )),
-            None => None,
+        let open = |pickle: &Option<String>| match pickle {
+            Some(pickle) => SessionPickle::from_encrypted(pickle, pickle_key)
+                .map(|pickle| Some(Session::from_pickle(pickle)))
+                .map_err(|error| StoreError::Undecryptable(error.to_string())),
+            None => Ok(None),
         };
-        manager.restore_peer(keys, session);
+        let replaced = open(&peer.replaced)?.map(|session| Replaced {
+            session,
+            resumable: peer.replaced_resumable,
+        });
+        manager.restore_peer(keys, open(&peer.session)?, replaced);
     }
 
     Ok(manager)
