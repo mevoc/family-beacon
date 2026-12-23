@@ -37,7 +37,7 @@
     <string name="server_checking">Checking…</string>
     <string name="server_ok">The server answered, and lists only phones your family has approved.</string>
     <string name="server_unapproved_title">The server lists a device nobody approved</string>
-    <string name="server_unapproved_body">It is not in your family and cannot read anything you share. It can see that this phone exists and when it last contacted the server, and it could get the server to stop accepting this phone. Ask the person who runs the server what it is: %1$s</string>
+    <string name="server_unapproved_body">It is not in your family and cannot read anything you share. Unless the server has blocked it, it can see that this phone exists and when it last contacted the server, and could get the server to stop accepting this phone. Ask the person who runs the server what it is: %1$s</string>
     <string name="activity_note">Every message Family Beacon sends or receives on this phone is listed here, and every change to your family.</string>
     <string name="activity_empty">Nothing has happened yet.</string>
     <string name="unreadable_title">Your family can’t be opened on this phone</string>

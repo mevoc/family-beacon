@@ -36,7 +36,7 @@
     <string name="server_checking">Kontrollerar…</string>
     <string name="server_ok">Servern svarade och listar bara telefoner som familjen har godkänt.</string>
     <string name="server_unapproved_title">Servern listar en enhet som ingen har godkänt</string>
-    <string name="server_unapproved_body">Den ingår inte i familjen och kan inte läsa något du delar. Den kan se att den här telefonen finns och när den senast kontaktade servern, och den kan få servern att sluta godkänna telefonen. Fråga den som sköter servern vad det är: %1$s</string>
+    <string name="server_unapproved_body">Den ingår inte i familjen och kan inte läsa något du delar. Om servern inte har spärrat den kan den se att den här telefonen finns och när den senast kontaktade servern, och få servern att sluta godkänna telefonen. Fråga den som sköter servern vad det är: %1$s</string>
     <string name="activity_note">Här listas varje meddelande som Family Beacon skickar eller tar emot på den här telefonen, och varje ändring i familjen.</string>
     <string name="activity_empty">Inget har hänt ännu.</string>
     <string name="unreadable_title">Familjen kan inte öppnas på den här telefonen</string>

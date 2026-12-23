@@ -27,11 +27,12 @@ class ManifestTest {
     }
 
     @Test
-    fun `the internet is the only Android permission`() {
+    fun `the internet is the only permission asked for`() {
         val asked = context.packageManager
             .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
             .requestedPermissions.orEmpty()
-            .filter { it.startsWith("android.permission.") }
+            // Declared by the app for itself, and granted to nobody else.
+            .filterNot { it.startsWith(context.packageName + ".") }
         assertEquals(listOf("android.permission.INTERNET"), asked)
     }
 }

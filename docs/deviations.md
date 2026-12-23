@@ -40,7 +40,9 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
   shows the result until the app closes. Nothing is written to the activity log.
 - Why: applying the comparison changes roster state and produces the log entries,
   so it belongs in the core (decision #11), and the core's first version only
-  reads. With one phone and no pairing, little is exposed meanwhile.
+  reads. With one phone and no pairing, little is exposed meanwhile. The app's own
+  comparison has to go when the core's arrives: a phone the server revoked is no
+  longer in the list `roster()` returns, so it would be reported as a stranger.
 - Status: open, to be closed by slice 1
 
 ## 2026-12-23 — A failed enrollment can leave a device on the server
@@ -49,8 +51,9 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
 - Actual: enrolling registers the device and then publishes its key bundle. If the
   phone fails after the first step, the server keeps a device the phone has
   forgotten, and the next successful enrollment reports it as one nobody approved.
-- Why: found in review. The phone still holds that attempt's seeds when it tries
-  again, so the core can revoke the leftover device then.
+- Why: found in review. Revoking the leftover is not enough, because the server
+  keeps listing revoked devices. The phone must also remember the failed attempt's
+  device id, so that it can recognise the device as its own.
 - Status: open, to be fixed before a real family uses the app
 
 ## 2026-12-23 — The activity log cannot be deleted in the app
