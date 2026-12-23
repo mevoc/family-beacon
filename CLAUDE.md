@@ -181,10 +181,10 @@ police is honesty about residual metadata (Sund's threat model) — see #5.
        host-injected device before the vouch check rejects it. The cost lands on
        the roster — the introducer relays initiation addresses at join
        (`docs/FamilyBeacon-Roster.md` → Admission, steps 5a–5c), still unbuilt.
-     One cross-repo divergence, raised not resolved: Sund's PRD says a fetcher
-     verifies a bundle "against the device list"; this implementation verifies
-     against the roster's vouched `identity_pk`, which is strictly stronger. Sund's
-     wording should be amended; the server behaves identically either way.
+     One cross-repo divergence, raised and since closed: this implementation
+     verifies a bundle against the roster's vouched `identity_pk`, where Sund's PRD
+     used to say "against the device list". Sund PRD 0.14 (decision 22) adopted the
+     roster's answer, so the two specs now agree.
    - **The split:** Rust owns everything from `beacon-protocol` down through
      `sund-client` — envelope codec, session crypto, the roster state machine
      (#9), the consent state machine, offline outbox, transport port. Native owns
@@ -272,6 +272,15 @@ police is honesty about residual metadata (Sund's threat model) — see #5.
      case: concentrating removal in an admin hands the wrong person a lock, and
      the permissive rule's failure mode (eviction, loud and ledgered) is
      recoverable while the restrictive one's is not.
+     One cross-repo conflict, raised not resolved: Sund has an optional `managed`
+     account mode (since its PRD 0.4, built September 2026) that gates revocation
+     behind an admin role — the admin this decision argues against. Family Beacon therefore **provisions
+     `flat` Sund accounts**, now a requirement rather than an assumption: a
+     managed account would refuse a member's `revoke` and half-apply a removal.
+     Sund's PRD quotes this decision's argument as the case against its own
+     feature and takes no position; the counter-argument (a self-hosted family
+     has an operator regardless) is recorded in `docs/FamilyBeacon-Roster.md`
+     → Removal. Reopening this costs code and test vectors, not a doc edit.
    - Channels are established automatically on join, consent is not — the channel
      is the pipe and the valve ships closed, so a new member can raise an SOS
      before anyone has tapped Accept.

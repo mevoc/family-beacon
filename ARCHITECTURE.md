@@ -114,11 +114,14 @@ Notes on the change from the original sketch (Kotlin/Ktor + PostgreSQL + Redis):
 
 Core API
 
-The server API is Sund's, specified in ../sund (PRD 0.3 and its implementation
-guide). It has two planes: a management plane (device registration, device
-list, revocation, key bundles, push endpoints, invitations) and a transport
-plane (create/send/receive/ack/retire on blind queues). Family Beacon adds no
-server endpoints of its own.
+The server API is Sund's, specified in ../sund (PRD 0.14 and its implementation
+guide). It has two planes: a management plane (device registration, device list,
+revocation, key bundles, push endpoints, invitations) and a transport plane
+(create/send/receive/ack/retire on blind queues). Family Beacon adds no server
+endpoints of its own.
+
+Family Beacon provisions `flat` Sund accounts. `docs/FamilyBeacon-Roster.md` →
+Removal says why Sund's optional `managed` administration mode is not used here.
 
 What the original sketch listed as endpoints are now end-to-end-encrypted
 message types exchanged between clients over per-pair queues — the application

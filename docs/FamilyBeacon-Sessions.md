@@ -160,20 +160,18 @@ Two fields deserve a note on why they are inside the signature:
 
 Verifying against the right authority
 
-`../sund/docs/Sund-PRD.md` says a fetcher verifies a bundle "against the device
-list". `FamilyBeacon-Roster.md` says to verify against the roster's `identity_pk`.
-**This implementation takes the roster's answer**, because the device list is
+A bundle is verified against the roster's `identity_pk`, as `FamilyBeacon-Roster.md`
+requires, and **never against the server's device list**, because the device list is
 writable by whoever hosts the server and the vouched key is not. `verify` takes
 the expected identity as an argument and has no way to discover one on its own, so
 the weaker check is at least not the default. A caller holding only the server's
 list can still pass that and will be less safe for it; the type cannot prevent it,
 so the roster layer is where that choice is made and ledgered.
 
-This is a documented divergence from Sund's PRD wording, in the safer direction.
-Per the workspace convention on cross-repo spec conflicts it is raised rather than
-silently resolved: **Sund's PRD should be amended to say "against the consumer's
-own membership record, where it has one".** Not blocking — the server behaves
-identically either way.
+This was a divergence from Sund's PRD, which used to say "against the device
+list". It is closed: Sund PRD 0.14 (decision 22, *Which authority a client verifies
+against*) now says to verify against the consumer's own membership record where it
+has one, and to fall back to the device list only where it has none.
 
 ---
 
