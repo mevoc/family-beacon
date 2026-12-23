@@ -172,4 +172,8 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
 - Why: without a limit one member could fill another's phone. It is counted per
   member, so it only ever costs the one who caused it, and 20 is as many devices
   as a family can have.
+- Also: a device id that is already waiting with one key is not held again with
+  another. A member who knows a new phone's id can therefore get another
+  over-budget member's vouch for it refused. It is logged, and letting the phone
+  in face to face still works.
 - Status: open. Proposed resolution: accept as-is and say so in the spec.
