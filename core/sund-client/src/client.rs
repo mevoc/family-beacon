@@ -141,7 +141,8 @@ pub struct DeviceRecord {
     pub id: String,
     /// The device's Ed25519 public key.
     pub public_key: [u8; 32],
-    /// The wake-up endpoint the device registered, if any.
+    /// The wake-up endpoint the device registered, if any. Empty for every
+    /// device but the caller's own: Sund withholds a peer's (PRD 0.12).
     pub push_endpoint: String,
     /// The opaque capability string the device enrolled with.
     pub capabilities: String,

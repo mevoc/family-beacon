@@ -322,7 +322,7 @@ see the end of this section.
 
 Profile B — domain deployment (recommended)
 
-Containers: sund (plain HTTP internally, no --tls-dir), ntfy (optional:
+Containers: sund (plain HTTP internally, `SUND_HTTP=1`), ntfy (optional:
 self-hosted UnifiedPush distributor for Android wake-up), caddy. Caddy
 terminates ordinary WebPKI TLS on 443. Reference config: docker/caddy/Caddyfile.
 

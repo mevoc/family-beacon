@@ -467,7 +467,8 @@ Open items
    the profile A relay up for tier 2 and neither blocking:
    - `sund health` always probes `http://`, so it cannot health-check a server
      started with `--tls-dir`. The CI stack therefore declares no healthcheck
-     for `sund-pinned` and lets the suite wait by connecting.
+     for `sund-pinned` and lets the suite wait by connecting. (Fixed on Sund's
+     main in September 2026, but in no published image yet.)
    - The image chowns only `/data` to the distroless nonroot uid, so
      `SUND_TLS_DIR` pointed at any other volume crash-loops on a permission
      error. Chowning the certificate directory too, or documenting the

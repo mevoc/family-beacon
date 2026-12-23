@@ -32,9 +32,12 @@ services:
     environment:
       SUND_ADDR: ":5870"
       SUND_DB: "/data/sund.db"
-      # SUND_TLS_DIR is deliberately unset. Sund speaks plain HTTP here and
-      # Caddy terminates TLS; running Sund's pinned listener behind the proxy
-      # as well would be double TLS with a certificate no client is pinning.
+      # Sund speaks plain HTTP here and Caddy terminates TLS; running Sund's
+      # pinned listener behind the proxy as well would be double TLS with a
+      # certificate no client is pinning. This has to be said explicitly: Sund
+      # serves pinned TLS unless told otherwise. Builds from before that became
+      # the default ignore the variable and serve plain HTTP anyway.
+      SUND_HTTP: "1"
     # No `ports:` — the relay is reachable only through Caddy. Publishing 5870
     # to the host would expose plain HTTP to anything that can reach this box
     # and quietly undo the proxy.

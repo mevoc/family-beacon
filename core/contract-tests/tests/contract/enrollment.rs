@@ -157,8 +157,11 @@ fn a_push_endpoint_can_be_set_and_cleared() {
             .set_push_endpoint("https://ntfy.example.org/upABCDEF")
             .expect("set");
 
-        let record = relay
-            .founder()
+        // Read back by the device itself. A wake-up URL is a capability over the
+        // device it wakes, so Sund returns it only to its owner (its PRD 0.12,
+        // decision 20); older builds return it to every peer, and nothing here
+        // may depend on that.
+        let record = device
             .list_devices()
             .expect("list")
             .into_iter()
