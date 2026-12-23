@@ -1,6 +1,6 @@
 Family Beacon — Android build plan
 
-Status: v0.1 (Draft, living document) — slice 0 specified, later slices sketched
+Status: v0.1 (Draft, living document) — slice 0 built, later slices sketched
 
 How the Android client gets built, in vertical slices. This is the working plan,
 not a normative document: where it disagrees with ETHICS.md, PRIVACY.md, the
@@ -67,6 +67,12 @@ Definition of done
 - Protocol state is at rest under the platform's encrypted storage, never in a
   cache directory.
 - CI builds the Android artifacts on every commit.
+
+**Built December 2026**, all six points, and walked through on emulators running
+Android 10 (the floor) and Android 15 against the development relay: enrollment,
+force-stop and reopen, server down, and a different server answering at the paired
+address. A physical phone has not run it yet. Two departures are in
+`docs/deviations.md`. `apps/android/README.md` maps the code.
 
 ---
 
@@ -409,9 +415,9 @@ address. The pairing step is normally discovered over mDNS, which does not cross
 a tailnet, so it has to be done by explicit address — worth proving out before
 slice 1 depends on it.
 
-An emulator is not needed until tier 4's instrumented tests. When it is, the
-host has KVM, and it runs `-no-window` with screenshots pulled via
-`adb exec-out screencap`.
+The host has an emulator since December 2026 (KVM, `-no-window`, screenshots via
+`adb exec-out screencap`), with plain AOSP images for API 29 and 35. It reaches the
+development relay at `10.0.2.2:5872`. CI has none until tier 4's instrumented tests.
 
 ---
 
@@ -439,7 +445,8 @@ Open questions for slice 0
    (the background grant moves out of the app), 31 (approximate/precise,
    `PendingIntent` mutability), 33 (`POST_NOTIFICATIONS`), 34 (foreground service
    types).
-4. Whether the app's Room schema is introduced in slice 0 (for the ledger) or the
-   ledger is held in memory until slice 2. Leaning: introduce it in slice 0 —
-   the ledger is the one thing slice 0 displays, and an in-memory stand-in would
-   be thrown away immediately.
+4. ~~Whether the app's Room schema is introduced in slice 0 (for the ledger) or the
+   ledger is held in memory until slice 2.~~ **Closed (December 2026): in slice 0.**
+   The ledger is the one thing slice 0 displays, and an in-memory stand-in would
+   have been thrown away immediately. Events are stored rather than sentences, so
+   the log follows the phone's language, and the table has no update and no delete.
