@@ -15,6 +15,7 @@ sund-client = { path = "../sund-client" }
 # Only the tests need it, and only the sessions leg: it is what makes that leg
 # drive the *whole* stack — envelope, session, real relay, back to envelope —
 # rather than asserting that ciphertext survives a round trip.
+beacon-client = { path = "../beacon-client" }
 beacon-protocol = { path = "../beacon-protocol" }
 beacon-roster = { path = "../beacon-roster" }
 base64 = { workspace = true }

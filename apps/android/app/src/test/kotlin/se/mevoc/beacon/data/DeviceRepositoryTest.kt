@@ -25,6 +25,7 @@ import uniffi.beacon.LedgerEntryView
 import uniffi.beacon.LedgerEventView
 import uniffi.beacon.MemberRowView
 import uniffi.beacon.ProfileView
+import uniffi.beacon.RemovalReasonView
 import uniffi.beacon.SeedsView
 import uniffi.beacon.ServerDeviceRowView
 import java.time.Instant
@@ -63,6 +64,18 @@ class DeviceRepositoryTest {
         override fun serverAddress() = "sund://host:5870#pin"
         override fun serverDevices() = listed
         override fun snapshot() = "snapshot".toByteArray()
+
+        // Nothing in the app sends or receives yet.
+        override fun acknowledge() = error("not used")
+        override fun approveAdmission(deviceId: String) = error("not used")
+        override fun denyAdmission(deviceId: String) = error("not used")
+        override fun drain(now: Instant) = error("not used")
+        override fun hasUnsavedChanges() = error("not used")
+        override fun heldAdmissions() = error("not used")
+        override fun pumpOutbox(now: Instant, budget: UInt) = error("not used")
+        override fun reconcile(now: Instant) = error("not used")
+        override fun removeDevice(deviceId: String, reason: RemovalReasonView, now: Instant) = error("not used")
+        override fun syncRoster(now: Instant) = error("not used")
     }
 
     private inner class FakeCore : Core {

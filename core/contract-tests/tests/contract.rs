@@ -10,6 +10,8 @@
 // not.
 #[path = "contract/enrollment.rs"]
 mod enrollment;
+#[path = "contract/facade.rs"]
+mod facade;
 #[path = "contract/membership.rs"]
 mod membership;
 #[path = "contract/outbox.rs"]

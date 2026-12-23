@@ -5,15 +5,18 @@
 //! "everything a phone would hold" — with the wiring that test performs moved
 //! out of test code and into the shipping stack.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use beacon_protocol::ledger::LedgerEntry;
 use beacon_roster::Applied;
 use beacon_roster::records::SelfDescription;
 use beacon_roster::roster::{Roster, ServerDevice};
 use sund_client::address::ServerAddress;
 use sund_client::client::{DeviceClient, Enrollment, SundClient};
 use sund_client::http::{HttpClient, StampSource};
+use sund_client::identity::IdentityKey;
 use sund_client::outbox::Outbox;
 use sund_client::rfc3339;
 use sund_client::session::SessionManager;
@@ -21,6 +24,7 @@ use sund_client::session_store;
 use sund_client::sund_transport::SundTransport;
 
 use crate::error::ClientError;
+use crate::exchange::ExchangeState;
 use crate::seeds::Seeds;
 use crate::state::{self, ClientState};
 use crate::views::{MemberRow, ServerDeviceRow};
@@ -48,12 +52,76 @@ pub struct Profile {
 pub struct Client {
     address: ServerAddress,
     account_id: String,
-    device: DeviceClient,
-    roster: Roster,
-    sessions: SessionManager,
-    transport: SundTransport,
-    outbox: Outbox,
+    pub(crate) device: DeviceClient,
+    pub(crate) identity: IdentityKey,
+    pub(crate) roster: Roster,
+    pub(crate) sessions: SessionManager,
+    pub(crate) transport: SundTransport,
+    pub(crate) outbox: Outbox,
+    pub(crate) exchange: ExchangeState,
     pickle_key: [u8; 32],
+    /// Whether anything has changed since the last snapshot. Sending and
+    /// acknowledging wait for one: see [`crate::exchange`].
+    pub(crate) unsaved: Cell<bool>,
+    /// Ledger entries from a call that then failed, and so had nowhere to put
+    /// them. The next call that succeeds hands them over.
+    pub(crate) unlogged: Vec<LedgerEntry>,
+}
+
+/// A device the server knows, before it belongs to a family.
+pub(crate) struct Device {
+    pub(crate) device: DeviceClient,
+    pub(crate) account_id: String,
+    pub(crate) identity: IdentityKey,
+    pub(crate) sessions: SessionManager,
+    pub(crate) transport: SundTransport,
+    pub(crate) pickle_key: [u8; 32],
+}
+
+impl Device {
+    /// Register with the server and publish this device's keys.
+    pub(crate) fn enroll(
+        http: Arc<dyn HttpClient>,
+        stamps: Arc<dyn StampSource>,
+        invitation: &str,
+        seeds: &Seeds,
+        now: SystemTime,
+    ) -> Result<Self, ClientError> {
+        let sund = SundClient::new(http, stamps);
+        let device_key = seeds.device_key();
+        let identity = seeds.identity_key();
+
+        let enrolled = sund.register(&Enrollment {
+            token: invitation,
+            public_key: device_key.public_key(),
+            // Push registration is the app layer's, and it lands with the wake
+            // path rather than here. An empty endpoint means "no pings"; the
+            // device drains on its own schedule until one is registered.
+            push_endpoint: "",
+            capabilities: "",
+        })?;
+
+        let device = sund.device(enrolled.device_id.clone(), device_key);
+        let mut sessions = SessionManager::create(&enrolled.device_id, identity.clone());
+
+        // Published at once, so that a peer that is vouched for tomorrow has key
+        // material to fetch today. The bundle carries key material and no
+        // initiation address — grant-only, decision #6 — so publishing it makes
+        // this device verifiable, not reachable.
+        let bundle = sessions.publish_bundle(&rfc3339::format(now))?;
+        device.publish_bundle(&bundle.encode().map_err(|error| ClientError::Session {
+            detail: error.to_string(),
+        })?)?;
+
+        Ok(Self {
+            transport: SundTransport::new(device.clone()),
+            device,
+            account_id: enrolled.account_id,
+            identity,
+            sessions,
+            pickle_key: seeds.pickle_key(),
+        })
+    }
 }
 
 impl std::fmt::Debug for Client {
@@ -117,59 +185,39 @@ impl Client {
         seeds: &Seeds,
         now: SystemTime,
     ) -> Result<Applied<Self>, ClientError> {
-        let sund = SundClient::new(http, stamps);
-        let device_key = seeds.device_key();
-        let identity = seeds.identity_key();
-
-        let enrolled = sund.register(&Enrollment {
-            token: invitation,
-            public_key: device_key.public_key(),
-            // Push registration is the app layer's, and it lands with the wake
-            // path rather than here. An empty endpoint means "no pings"; the
-            // device drains on its own schedule until one is registered.
-            push_endpoint: "",
-            capabilities: "",
-        })?;
-
-        let device = sund.device(enrolled.device_id.clone(), device_key);
-        let mut sessions = SessionManager::create(&enrolled.device_id, identity.clone());
-
-        let timestamp = rfc3339::format(now);
+        let device = Device::enroll(http, stamps, invitation, seeds, now)?;
         let founded = Roster::found(
             &SelfDescription {
-                device_id: enrolled.device_id.clone(),
+                device_id: device.device.device_id().to_owned(),
                 display_name: profile.display_name.clone(),
                 member_group: profile.member_group.clone(),
                 role: profile.role.clone(),
-                joined_at: timestamp.clone(),
+                joined_at: rfc3339::format(now),
             },
-            &identity,
+            &device.identity,
         );
-
-        // Publish before the client is handed back, so a peer that is vouched for
-        // tomorrow has key material to fetch today. The bundle carries key
-        // material and no initiation address — grant-only, decision #6 — so
-        // publishing it makes this device verifiable, not reachable.
-        let bundle = sessions.publish_bundle(&timestamp)?;
-        device.publish_bundle(&bundle.encode().map_err(|error| ClientError::Session {
-            detail: error.to_string(),
-        })?)?;
-
-        let transport = SundTransport::new(device.clone());
-
         Ok(Applied {
-            outcome: Self {
-                address,
-                account_id: enrolled.account_id,
-                device,
-                roster: founded.outcome,
-                sessions,
-                transport,
-                outbox: Outbox::new(),
-                pickle_key: seeds.pickle_key(),
-            },
+            outcome: Self::assemble(address, device, founded.outcome),
             ledger: founded.ledger,
         })
+    }
+
+    /// A client for a device that has just become a member.
+    pub(crate) fn assemble(address: ServerAddress, device: Device, roster: Roster) -> Self {
+        Self {
+            address,
+            account_id: device.account_id,
+            device: device.device,
+            identity: device.identity,
+            roster,
+            sessions: device.sessions,
+            transport: device.transport,
+            outbox: Outbox::new(),
+            exchange: ExchangeState::default(),
+            pickle_key: device.pickle_key,
+            unsaved: Cell::new(true),
+            unlogged: Vec::new(),
+        }
     }
 
     /// Reopen a device from its persisted state.
@@ -255,15 +303,30 @@ impl Client {
         let transport = SundTransport::new(device.clone());
         transport.import(state.channels);
 
+        // Messages that were still queued may have been sent after this blob was
+        // written, with keys these sessions would use again.
+        let mut exchange = state.exchange;
+        exchange.distrust_sessions_with(
+            sessions
+                .known_peers()
+                .into_iter()
+                .filter(|peer| sessions.has_session(peer) && outbox.pending_for(peer) > 0)
+                .map(str::to_owned),
+        );
+
         Ok(Self {
             address,
             account_id: state.account_id,
             device,
+            identity,
             roster,
             sessions,
             transport,
             outbox,
+            exchange,
             pickle_key,
+            unsaved: Cell::new(false),
+            unlogged: Vec::new(),
         })
     }
 
@@ -278,7 +341,7 @@ impl Client {
     /// [`ClientError::State`] if the state could not be serialised, which means
     /// a type below grew a field that does not encode.
     pub fn snapshot(&self) -> Result<Vec<u8>, ClientError> {
-        state::encode(&ClientState {
+        let blob = state::encode(&ClientState {
             device_id: self.device.device_id().to_owned(),
             account_id: self.account_id.clone(),
             server: self.address.to_string(),
@@ -286,7 +349,10 @@ impl Client {
             sessions: session_store::export(&self.sessions, &self.pickle_key),
             channels: self.transport.export(),
             outbox: self.outbox.export(),
-        })
+            exchange: self.exchange.clone(),
+        })?;
+        self.unsaved.set(false);
+        Ok(blob)
     }
 
     /// This device's Sund device id — the id every grant, channel and ledger
@@ -323,29 +389,22 @@ impl Client {
         MemberRow::from_record(record, id)
     }
 
-    /// The family, per the roster: every device it carries, active or
-    /// tombstoned, in id order.
+    /// The family, per the roster: every device it carries, in it or removed
+    /// from it, in id order.
     ///
     /// Local and offline. A signed vouch is why a device is in this list, and no
     /// server was asked.
     #[must_use]
     pub fn roster(&self) -> Vec<MemberRow> {
         let id = self.device.device_id();
-        let mut rows: Vec<MemberRow> = self
-            .roster
-            .active()
-            .into_iter()
+        // The snapshot, because it is the only view with everyone in it: a device
+        // the server revoked is neither active nor tombstoned.
+        self.roster
+            .export()
+            .devices
+            .iter()
             .map(|record| MemberRow::from_record(record, id))
-            .collect();
-        rows.extend(
-            self.roster
-                .tombstones()
-                .into_iter()
-                .filter_map(|tombstone| self.roster.record(&tombstone.subject))
-                .map(|record| MemberRow::from_record(record, id)),
-        );
-        rows.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-        rows
+            .collect()
     }
 
     /// What Sund lists for this account, for reconciliation.
@@ -356,9 +415,8 @@ impl Client {
     /// the roster does not carry is a device nobody vouched for — the one place
     /// a host that writes to its own database becomes visible to the family.
     ///
-    /// This is a read, not a reconciliation: applying the findings advances
-    /// roster state and produces ledger entries, and it belongs with the UI that
-    /// surfaces them (slice 1, `Roster::reconcile_server_list`).
+    /// This is a read, not a reconciliation. [`Self::reconcile`] acts on what the
+    /// comparison finds, and is the one that puts it in the ledger.
     ///
     /// # Errors
     ///
@@ -375,8 +433,7 @@ impl Client {
     /// The server's device list in the shape `beacon-roster` reconciles against.
     ///
     /// Separate from [`Self::server_devices`] because that one is for rendering
-    /// and this one is for the state machine; slice 1's reconciliation path
-    /// consumes it.
+    /// and this one is for the state machine.
     ///
     /// # Errors
     ///
@@ -413,7 +470,9 @@ fn agent_for(address: &ServerAddress) -> Result<Wiring, ClientError> {
 mod tests {
     use super::*;
     use crate::seeds::SEED_BYTES;
+    use beacon_protocol::envelope::MessageType;
     use beacon_protocol::ledger::LedgerEvent;
+    use beacon_protocol::roster::ChannelOffer;
     use std::sync::Mutex;
     use std::time::Duration;
     use sund_client::http::{HttpError, HttpRequest, HttpResponse, Stamp};
@@ -589,6 +648,8 @@ mod tests {
         let before = applied.outcome;
         let blob = before.snapshot().expect("snapshot");
 
+        assert!(!before.has_unsaved_changes(), "the blob is the save");
+
         let after = Client::open_with(
             ScriptedHttp::new(Vec::new()),
             Arc::new(FixedStamps),
@@ -718,6 +779,76 @@ mod tests {
             !matches!(error, ClientError::Network { .. }),
             "an intercepting network must not look like an absent one"
         );
+    }
+
+    #[test]
+    fn state_stored_by_slice_0_still_opens() {
+        let (applied, http) = founded();
+        let blob = applied.outcome.snapshot().expect("encodes");
+        let mut stored: serde_json::Value = serde_json::from_slice(&blob[1..]).expect("JSON");
+        stored
+            .as_object_mut()
+            .and_then(|state| state.remove("exchange"))
+            .expect("version 1 had none");
+        let mut old = vec![1];
+        old.extend(stored.to_string().into_bytes());
+
+        let client = Client::open_with(http, Arc::new(FixedStamps), &old, &seeds()).expect("opens");
+        assert_eq!(client.roster(), applied.outcome.roster());
+    }
+
+    #[test]
+    fn nothing_that_needs_a_grant_gets_into_the_outbox() {
+        let (applied, _) = founded();
+        let mut client = applied.outcome;
+        let mut ledger = Vec::new();
+        let position = serde_json::json!({"lat": 56.0, "lon": 12.7});
+        client
+            .enqueue_body(
+                "dev_B",
+                MessageType::Location,
+                &position,
+                now(),
+                &mut ledger,
+            )
+            .expect("decided");
+
+        assert!(
+            matches!(ledger[0].event, LedgerEvent::SendRefused { .. }),
+            "{ledger:?}"
+        );
+        let stored = client.snapshot().expect("encodes");
+        assert!(!String::from_utf8_lossy(&stored).contains("12.7"));
+    }
+
+    #[test]
+    fn a_member_who_floods_offers_only_fills_its_own_room() {
+        let (applied, _) = founded();
+        let mut client = applied.outcome;
+        let mut ledger = Vec::new();
+        for n in 0..100 {
+            let offer = ChannelOffer {
+                of: format!("dev_invented_{n}"),
+                for_device: "dev_A".to_owned(),
+                sealed: String::new(),
+            };
+            client
+                .take_offer(offer, "dev_B", now(), &mut ledger)
+                .expect("decided");
+        }
+        let kept = 100 - ledger.len();
+        assert!(kept <= beacon_roster::MAX_ACTIVE_DEVICES, "{kept}");
+
+        ledger.clear();
+        let genuine = ChannelOffer {
+            of: "dev_D".to_owned(),
+            for_device: "dev_A".to_owned(),
+            sealed: String::new(),
+        };
+        client
+            .take_offer(genuine, "dev_C", now(), &mut ledger)
+            .expect("decided");
+        assert!(ledger.is_empty(), "there is room for it: {ledger:?}");
     }
 
     #[test]

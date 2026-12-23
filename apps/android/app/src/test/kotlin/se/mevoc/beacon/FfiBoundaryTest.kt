@@ -5,7 +5,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.beacon.ClientException
+import uniffi.beacon.LedgerEventView
 import uniffi.beacon.ProfileView
+import uniffi.beacon.RemovalReasonView
 import uniffi.beacon.SeedsView
 import uniffi.beacon.enroll
 import uniffi.beacon.generateSeeds
@@ -99,6 +101,36 @@ class FfiBoundaryTest {
             "the refusal should name which seed was wrong: ${thrown?.message}",
             thrown?.message?.contains("identity") == true,
         )
+    }
+
+    @Test
+    fun `sending and receiving cross with their outcome, their failure and their log`() {
+        // A family of two with a message queued, stored by the core's
+        // `write_the_android_fixture`. Its server is a port nobody listens on.
+        val stored = javaClass.getResourceAsStream("/family-of-two.state")!!.readBytes()
+        val seeds = SeedsView(ByteArray(32) { 1 }, ByteArray(32) { 101 })
+        val client = open(stored, seeds)
+        val now = Instant.parse("2027-01-15T08:00:00Z")
+        assertEquals(listOf("Alice", "Bob"), client.roster().map { it.memberGroup })
+
+        val drained = client.drain(now)
+        assertTrue("$drained", drained.interrupted is ClientException.Network)
+        assertEquals(emptyList<Any>(), drained.received)
+
+        val bob = client.roster().first { !it.isSelf }.deviceId
+        val removed = client.removeDevice(bob, RemovalReasonView.LOST, now)
+        assertTrue(
+            "$removed",
+            LedgerEventView.DeviceRemoved(client.deviceId(), RemovalReasonView.LOST) in
+                removed.map { it.event },
+        )
+
+        // Unsaved, so nothing may be sent.
+        assertTrue(client.hasUnsavedChanges())
+        val refused = runCatching { client.pumpOutbox(now, 10u) }.exceptionOrNull()
+        assertTrue("$refused", refused is ClientException.State)
+        client.snapshot()
+        assertEquals(0u, client.pumpOutbox(now, 10u).queued)
     }
 
     @Test

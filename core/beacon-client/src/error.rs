@@ -194,8 +194,12 @@ impl From<SessionError> for ClientError {
 
 impl From<TransportError> for ClientError {
     fn from(error: TransportError) -> Self {
-        Self::Transport {
-            detail: error.to_string(),
+        match error {
+            TransportError::ServerIdentity(detail) => Self::ServerIdentity { detail },
+            TransportError::Unreachable(detail) => Self::Network { detail },
+            other => Self::Transport {
+                detail: other.to_string(),
+            },
         }
     }
 }

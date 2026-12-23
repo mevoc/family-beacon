@@ -17,7 +17,7 @@
 //! ```text
 //!   app layer            UI · location · push · scheduling · storage
 //!   ───────────────────────────────────────────────────────────────
-//!   beacon-ffi           uniffi scaffolding; cdylib, no logic (not yet built)
+//!   beacon-ffi           uniffi scaffolding; cdylib, no logic
 //!   ───────────────────────────────────────────────────────────────
 //!   THIS CRATE           the composition, behind one `Client`
 //!   ───────────────────────────────────────────────────────────────
@@ -56,45 +56,31 @@
 //! with", and [`ClientError::is_server_identity`] exists so that check cannot be
 //! written as a string match.
 //!
-//! # Slice 0's surface, and what is deliberately not in it
+//! # The surface
 //!
-//! `docs/FamilyBeacon-AndroidPlan.md` sketches the API and says outright that it
-//! is "a first cut, to be refined against the pairing flow rather than designed
-//! ahead of it". What slice 0 ships is enrollment, persistence and the two
-//! membership views:
-//!
-//! - [`Client::enroll`] · [`Client::open`] · [`Client::snapshot`]
-//! - [`Client::self_description`] · [`Client::roster`] ·
-//!   [`Client::server_devices`]
-//!
-//! [`Client::roster`] and [`Client::server_devices`] are two calls, not one, and
-//! that is the roster spec's central claim made visible in the type system: a
-//! single `members()` that quietly merged them would be the injected-device bug
-//! with a convenient name.
-//!
-//! Two sketched methods are held back to slice 1, both because building them now
-//! would mean guessing at the pairing flow:
-//!
-//! - **`drain()`** — the pull step needs a channel-to-peer binding to know whose
-//!   session decrypts a delivery, and `sund_transport::ChannelRecord`
-//!   deliberately does not carry one. The pairing ceremony is what establishes
-//!   that binding, so it is pairing's state to define. The composition already
-//!   holds and persists the sessions, the channels and the outbox, so slice 1
-//!   adds methods rather than fields.
-//! - **`pump_outbox()`** — `outbox::DrainReport` carries no plaintext, so a
-//!   drain cannot say which message type went out, and a send path that cannot
-//!   produce `LedgerEvent::Sent` would be an exemption in a ledger rule that has
-//!   none. It lands with the enqueue path that knows the type, which is the
-//!   first slice with something to send.
+//! - A device's life: [`Client::enroll`] · [`Client::open`] ·
+//!   [`Client::snapshot`].
+//! - The two membership views: [`Client::roster`] · [`Client::server_devices`].
+//!   Two calls, because a single `members()` that quietly merged them would be
+//!   the injected-device bug with a convenient name.
+//! - Sending and receiving, in the order [`exchange`] explains:
+//!   [`Client::drain`] · [`Client::acknowledge`] · [`Client::pump_outbox`].
+//! - Changing the family: [`Client::remove_device`] · [`Client::reconcile`] ·
+//!   [`Client::approve_admission`].
+//! - Joining one: [`pairing`], which no app can reach yet, and says why.
 
 pub mod client;
 pub mod error;
+pub mod exchange;
+pub mod pairing;
 pub mod seeds;
 pub mod state;
 pub mod views;
 
 pub use client::{Client, Profile};
 pub use error::ClientError;
+pub use exchange::{Drained, HeldRow, Pumped, Received, Reconciled};
+pub use pairing::{JoinCard, Joiner, Welcome};
 pub use seeds::{SEED_BYTES, Seeds};
 pub use state::STATE_VERSION;
 pub use views::{MemberRow, ServerDeviceRow};

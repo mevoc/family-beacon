@@ -14,9 +14,10 @@ protocol identity key, key bundles, canonical JSON, the vodozemac ratchet and it
 persistence — and the offline outbox), `beacon-roster` (the membership state machine: vouch-based
 admission, removal and tombstones, the churn budget, reconciliation and split
 detection), `beacon-client` (the facade of decision #11: the composition behind
-one `Client`, the versioned state blob, and one error enum for the app — slice
-0's surface only, so enrollment, persistence and the two membership views, with
-the pull paths held to slice 1) and `contract-tests` (tier 2, driving the real
+one `Client`, the versioned state blob, and one error enum for the app; since
+December it also sends, receives, introduces, removes and reconciles, and joining
+is complete except for what the QR code and the reply contain, which is
+unspecified and therefore not exposed to the app) and `contract-tests` (tier 2, driving the real
 libraries against a real relay in both modes — including a leg where devices
 actually found a family, join it, and are introduced to each other by a relayed
 sealed address), and `beacon-ffi` (UniFFI 0.32 scaffolding over the facade:

@@ -53,6 +53,10 @@ object Samples {
             listOf("display_name", "member_group", "role", "future").map { LabelsChanged(it, "Emma") } +
             listOf(
                 DeviceJoined("dev_A"),
+                SendDropped(MessageTypeView.RosterSync, "too many messages are waiting"),
+                MessageRefused("it could not be decrypted"),
+                SessionRestarted,
+                KeysRefused("the server has none"),
                 VouchRejected("bad signature"),
                 AdmissionHeld(6u),
                 UnvouchedDeviceListed,

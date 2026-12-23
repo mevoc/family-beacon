@@ -239,6 +239,27 @@ differences are all refinements the cut invited, not reversals:
   type. The composition already holds and persists sessions, channels and the
   outbox, so both are added as methods, not as fields.
 
+**Slice 1's core half (December 2026).** `drain` and `pump_outbox` exist, and
+three things about them were settled in the building:
+
+- **A channel's id is the peer's device id.** That is the binding `drain` was
+  waiting for.
+- **Reading, storing, acknowledging and sending are four steps**, because the app
+  can be killed between any two: `drain`, `snapshot`, `acknowledge`,
+  `pump_outbox`, `snapshot`. The core refuses to acknowledge or send while
+  something is unsaved. Otherwise a message could be lost, or an encryption key
+  used twice, which makes the next message unreadable.
+- **A failure comes back beside the outcome** (`interrupted`), not instead of it:
+  what was read before the network went still has to be stored.
+
+Also there: `sync_roster`, `reconcile`, `remove_device`, and approving or denying
+an admission that is held. `remove_device` asks the server for nothing: the app
+stores the state and calls `reconcile`, which has the server lock the device out.
+Its answer says whether that worked, and the screen should too. **Joining is built and not exposed.** `beacon-client`'s
+`pairing` module does everything except carry the two values between the phones.
+What the QR code and the reply contain is specified nowhere, and it is a decision
+about cryptography. No app can reach the module until that is settled.
+
 The error model carries one hard requirement. `sund-client`'s
 `agent::is_tls_failure` exists because rustls surfaces a pin mismatch as an
 `io::Error` that the obvious source-walk misses, which would make an intercepting
@@ -284,8 +305,8 @@ came out of the building, all cheap to reverse now and awkward later:
   change form, and turns drift into a compile error rather than an event the
   user is never shown.
 - **The exported object wraps `Mutex<Client>`.** UniFFI objects are shared and
-  must be `Sync`, and the mutating methods arrive in slice 1 — putting the mutex
-  in now means they land without changing the type the app already holds. A
+  must be `Sync`, and the mutating methods arrived in slice 1 without changing
+  the type the app already held. A
   poisoned mutex is fatal rather than recovered from: a panic inside the core
   left a state machine half-applied, and continuing would mean guessing which.
 - **Blobs cross as `ByteArray`, both directions.** `&[u8]` binds to a direct

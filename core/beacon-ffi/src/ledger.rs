@@ -227,6 +227,16 @@ pub enum RemovalReasonView {
     Lost,
 }
 
+impl From<RemovalReasonView> for RemovalReason {
+    fn from(value: RemovalReasonView) -> Self {
+        match value {
+            RemovalReasonView::Left => Self::Left,
+            RemovalReasonView::Removed => Self::Removed,
+            RemovalReasonView::Lost => Self::Lost,
+        }
+    }
+}
+
 impl From<RemovalReason> for RemovalReasonView {
     fn from(value: RemovalReason) -> Self {
         match value {
@@ -272,6 +282,27 @@ pub enum LedgerEventView {
         message_type: MessageTypeView,
         /// Why the protocol layer refused.
         reason: DenyReasonView,
+    },
+    /// A message this device had queued will never be sent.
+    SendDropped {
+        /// What it was.
+        message_type: MessageTypeView,
+        /// Why, in terms that can be shown.
+        reason: String,
+    },
+    /// Something arrived that was not accepted: it could not be decrypted, or
+    /// its sender is not in the family.
+    MessageRefused {
+        /// Why, in terms that can be shown.
+        reason: String,
+    },
+    /// The encrypted session with a peer started over.
+    SessionRestarted,
+    /// The server did not hand out the keys the family approved for a peer: it
+    /// had others, or none. Nothing was encrypted to them.
+    KeysRefused {
+        /// Why, in terms that can be shown.
+        reason: String,
     },
     /// This device's own user changed a grant.
     ConsentChanged {
@@ -379,6 +410,16 @@ impl From<LedgerEvent> for LedgerEventView {
                 message_type: message_type.into(),
                 reason: reason.into(),
             },
+            LedgerEvent::SendDropped {
+                message_type,
+                reason,
+            } => Self::SendDropped {
+                message_type: message_type.into(),
+                reason,
+            },
+            LedgerEvent::MessageRefused { reason } => Self::MessageRefused { reason },
+            LedgerEvent::SessionRestarted => Self::SessionRestarted,
+            LedgerEvent::KeysRefused { reason } => Self::KeysRefused { reason },
             LedgerEvent::ConsentChanged { feature, granted } => Self::ConsentChanged {
                 feature: feature.into(),
                 granted,

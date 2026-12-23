@@ -32,6 +32,7 @@
 //! one thing this core must not decide for them.
 
 use crate::client::{DeviceClient, QueueIds, QueueMessage, SundError};
+use crate::http::HttpError;
 use crate::sigauth::{DeviceKey, QueueKey};
 use crate::transport::{
     ChannelId, Delivery, MessageId, Outbound, Priority, Subscription, Transport, TransportError,
@@ -159,6 +160,24 @@ impl SundTransport {
             bound: false,
         });
         Ok(())
+    }
+
+    /// Whether this device knows where to send on a channel.
+    #[must_use]
+    pub fn can_send(&self, channel: &ChannelId) -> bool {
+        self.locked()
+            .get(channel)
+            .is_some_and(|record| !record.retired && record.outbound.is_some())
+    }
+
+    /// Drop a channel's record altogether, retired or not.
+    ///
+    /// For a channel to a device that has left: retirement is one-way, so a
+    /// device admitted again under the same id could otherwise never be given a
+    /// new one. Local only. Call [`Transport::retire`] first, or the queue stays
+    /// on the server with nobody left who can drain it.
+    pub fn forget(&self, channel: &ChannelId) {
+        self.locked().remove(channel);
     }
 
     /// Our queue's ids, once [`Transport::open`] has created it.
@@ -336,7 +355,11 @@ fn live<'a>(
 }
 
 fn backend(error: &SundError) -> TransportError {
-    TransportError::Backend(error.to_string())
+    match error {
+        SundError::Http(HttpError::Tls(detail)) => TransportError::ServerIdentity(detail.clone()),
+        SundError::Http(HttpError::Network(detail)) => TransportError::Unreachable(detail.clone()),
+        other => TransportError::Backend(other.to_string()),
+    }
 }
 
 impl Transport for SundTransport {

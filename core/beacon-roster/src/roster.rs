@@ -114,6 +114,9 @@ pub enum VouchRefusal {
         /// The device whose key would have changed.
         subject: String,
     },
+    /// This introducer already has as many admissions waiting for this device's
+    /// user as a family can have devices.
+    TooManyWaiting,
 }
 
 impl std::fmt::Display for VouchRefusal {
@@ -134,6 +137,12 @@ impl std::fmt::Display for VouchRefusal {
             Self::MalformedIdentityKey => write!(f, "the vouch carried an unusable identity key"),
             Self::IdentityChanged { subject } => {
                 write!(f, "`{subject}` presented a different identity key")
+            }
+            Self::TooManyWaiting => {
+                write!(
+                    f,
+                    "its introducer already has too many devices waiting for approval"
+                )
             }
         }
     }
@@ -636,7 +645,8 @@ impl Roster {
     /// # Errors
     ///
     /// Returns [`RemovalRefusal::RemoverNotActive`] if this device is not itself
-    /// an active member, because a removed device's removals carry no authority.
+    /// an active member and names another, because a removed device's removals
+    /// carry no authority.
     pub fn remove(
         &mut self,
         subject: &str,
@@ -645,7 +655,9 @@ impl Roster {
         identity: &IdentityKey,
         now: SystemTime,
     ) -> Result<Applied<RosterRemove>, RemovalRefusal> {
-        if !self.is_active(&self.self_id.clone()) {
+        // Leaving is exempt: the server can mark this device revoked, and must not
+        // thereby be able to keep it in the family.
+        if subject != self.self_id && !self.is_active(&self.self_id) {
             return Err(RemovalRefusal::RemoverNotActive {
                 remover: self.self_id.clone(),
             });
@@ -685,6 +697,11 @@ impl Roster {
     }
 
     /// Build a `roster_sync` describing this roster.
+    ///
+    /// Reports as removed only what a member's signature removed. A device the
+    /// server revoked is inactive here, but passing that on would turn the
+    /// server's word into a permanent tombstone on every other phone, with this
+    /// device named as the one who did it. The others ask the server themselves.
     #[must_use]
     pub fn sync(&self) -> RosterSync {
         let devices = self.sync_devices();
@@ -705,7 +722,11 @@ impl Roster {
             .map(|record| SyncDevice {
                 device_id: record.device_id.clone(),
                 identity_pk: record.identity_pk.clone(),
-                state: record.state,
+                state: if self.tombstones.contains_key(&record.device_id) {
+                    DeviceState::Removed
+                } else {
+                    DeviceState::Active
+                },
             })
             .collect()
     }
@@ -726,63 +747,7 @@ impl Roster {
     ) -> Applied<Admission> {
         let subject_id = message.subject.device_id.clone();
 
-        // Order matters: cheap structural refusals first, signature last, so a
-        // forged vouch for a tombstoned device is reported as the tombstone it
-        // violates rather than as a signature failure.
-        if !self.is_active(introducer) {
-            return self.refuse_vouch(
-                &subject_id,
-                VouchRefusal::IntroducerNotActive {
-                    introducer: introducer.to_owned(),
-                },
-            );
-        }
-        if self.tombstones.contains_key(&subject_id) {
-            return self.refuse_vouch(
-                &subject_id,
-                VouchRefusal::SubjectTombstoned {
-                    subject: subject_id.clone(),
-                },
-            );
-        }
-        if subject_id == introducer {
-            return self.refuse_vouch(
-                &subject_id,
-                VouchRefusal::SelfVouch {
-                    subject: subject_id.clone(),
-                },
-            );
-        }
-        if let Some(existing) = self.devices.get(&subject_id) {
-            if existing.identity_pk != message.subject.identity_pk {
-                return self.refuse_vouch(
-                    &subject_id,
-                    VouchRefusal::IdentityChanged {
-                        subject: subject_id.clone(),
-                    },
-                );
-            }
-        }
-        if !self.is_active(&subject_id) && self.active_count() >= MAX_ACTIVE_DEVICES {
-            return self.refuse_vouch(
-                &subject_id,
-                VouchRefusal::SizeCapReached {
-                    active: self.active_count(),
-                },
-            );
-        }
-
-        let introducer_key = match self
-            .identity_of(introducer)
-            .ok_or(VouchRefusal::MalformedIdentityKey)
-        {
-            Ok(key) => key,
-            Err(refusal) => return self.refuse_vouch(&subject_id, refusal),
-        };
-        if let Err(refusal) = verify_vouch(&introducer_key, message) {
-            return self.refuse_vouch(&subject_id, refusal);
-        }
-        if let Err(refusal) = parse_identity(&message.subject.identity_pk) {
+        if let Err(refusal) = self.check_vouch(message, introducer) {
             return self.refuse_vouch(&subject_id, refusal);
         }
 
@@ -800,6 +765,30 @@ impl Roster {
         // the day is admitted and the (N+1)th is held.
         if self.churn.would_exceed(introducer, now) {
             let events_in_window = self.churn.count_in_window(introducer, now);
+            // The first one stays. The user approves what the screen shows, so a
+            // later vouch must not change what that row stands for.
+            if let Some(waiting) = self.held.get(&subject_id) {
+                if waiting.message.subject.identity_pk != message.subject.identity_pk {
+                    let refusal = VouchRefusal::IdentityChanged {
+                        subject: subject_id.clone(),
+                    };
+                    return self.refuse_vouch(&subject_id, refusal);
+                }
+                return Applied {
+                    outcome: Admission::Held {
+                        events_in_window: waiting.events_in_window,
+                    },
+                    ledger: Vec::new(),
+                };
+            }
+            // Counted per introducer, so that nobody can use up the others' places.
+            let theirs = self
+                .held
+                .values()
+                .filter(|held| held.introducer == introducer);
+            if theirs.count() >= MAX_ACTIVE_DEVICES {
+                return self.refuse_vouch(&subject_id, VouchRefusal::TooManyWaiting);
+            }
             self.held.insert(
                 subject_id.clone(),
                 HeldAdmission {
@@ -827,6 +816,48 @@ impl Roster {
         }
     }
 
+    /// Every reason to refuse a vouch, except that it is one too many today.
+    fn check_vouch(&self, message: &RosterIntroduce, introducer: &str) -> Result<(), VouchRefusal> {
+        let subject = &message.subject.device_id;
+        // Order matters: cheap structural refusals first, signature last, so a
+        // forged vouch for a tombstoned device is reported as the tombstone it
+        // violates rather than as a signature failure.
+        if !self.is_active(introducer) {
+            return Err(VouchRefusal::IntroducerNotActive {
+                introducer: introducer.to_owned(),
+            });
+        }
+        if self.tombstones.contains_key(subject) {
+            return Err(VouchRefusal::SubjectTombstoned {
+                subject: subject.clone(),
+            });
+        }
+        if subject == introducer {
+            return Err(VouchRefusal::SelfVouch {
+                subject: subject.clone(),
+            });
+        }
+        if self
+            .devices
+            .get(subject)
+            .is_some_and(|known| known.identity_pk != message.subject.identity_pk)
+        {
+            return Err(VouchRefusal::IdentityChanged {
+                subject: subject.clone(),
+            });
+        }
+        if !self.is_active(subject) && self.active_count() >= MAX_ACTIVE_DEVICES {
+            return Err(VouchRefusal::SizeCapReached {
+                active: self.active_count(),
+            });
+        }
+        let introducer_key = self
+            .identity_of(introducer)
+            .ok_or(VouchRefusal::MalformedIdentityKey)?;
+        verify_vouch(&introducer_key, message)?;
+        parse_identity(&message.subject.identity_pk).map(|_| ())
+    }
+
     /// Approve a held admission.
     ///
     /// The quarantine's exit. Approving does **not** charge the introducer's
@@ -841,49 +872,16 @@ impl Roster {
             };
         };
 
-        // The introducer may have been removed while the vouch sat in
-        // quarantine, in which case the human is approving something that no
-        // longer has an author. Re-check rather than trust the held copy: the
-        // refusal rules are the same ones a fresh vouch would face.
-        if !self.is_active(&held.introducer) {
-            let refusal = VouchRefusal::IntroducerNotActive {
-                introducer: held.introducer.clone(),
-            };
+        // Everything may have changed while the vouch waited: the introducer
+        // removed, the family full, the device admitted by somebody else. So it
+        // faces every rule a fresh vouch would, as they are now.
+        if let Err(refusal) = self.check_vouch(&held.message, &held.introducer) {
             let mut ledger = vec![LedgerEntry::inbound(
                 subject,
                 None,
                 LedgerEvent::AdmissionResolved { admitted: false },
             )];
-            ledger.push(LedgerEntry::inbound(
-                subject,
-                None,
-                LedgerEvent::VouchRejected {
-                    reason: refusal.to_string(),
-                },
-            ));
-            return Applied {
-                outcome: Some(Admission::Refused(refusal)),
-                ledger,
-            };
-        }
-        if self.tombstones.contains_key(subject) {
-            let refusal = VouchRefusal::SubjectTombstoned {
-                subject: subject.to_owned(),
-            };
-            let ledger = vec![
-                LedgerEntry::inbound(
-                    subject,
-                    None,
-                    LedgerEvent::AdmissionResolved { admitted: false },
-                ),
-                LedgerEntry::inbound(
-                    subject,
-                    None,
-                    LedgerEvent::VouchRejected {
-                        reason: refusal.to_string(),
-                    },
-                ),
-            ];
+            ledger.extend(self.refuse_vouch(subject, refusal.clone()).ledger);
             return Applied {
                 outcome: Some(Admission::Refused(refusal)),
                 ledger,
@@ -900,6 +898,12 @@ impl Roster {
             outcome: Some(Admission::Admitted),
             ledger,
         }
+    }
+
+    /// Discard a held admission because something better has come in its place:
+    /// the phone itself, in the user's hands. Returns whether there was one.
+    pub fn forget_held(&mut self, subject: &str) -> bool {
+        self.held.remove(subject).is_some()
     }
 
     /// Deny a held admission and discard it.
@@ -954,7 +958,15 @@ impl Roster {
             return self.receive_removal_of_self(message, remover);
         }
 
-        if !self.is_active(remover) {
+        // Somebody's sync may have said first that this device is gone, with no
+        // word of it having left. Its own signed word for that still counts: it
+        // changes nothing but the log.
+        let explains_itself = message.subject == remover
+            && self
+                .tombstones
+                .get(remover)
+                .is_some_and(|known| known.removed_at.is_empty());
+        if !self.is_active(remover) && !explains_itself {
             let refusal = RemovalRefusal::RemoverNotActive {
                 remover: remover.to_owned(),
             };
@@ -969,7 +981,11 @@ impl Roster {
                 )],
             };
         }
-        let Some(remover_key) = self.identity_of(remover) else {
+        let recorded = self
+            .devices
+            .get(remover)
+            .and_then(|record| IdentityPublicKey::from_base64(&record.identity_pk).ok());
+        let Some(remover_key) = recorded else {
             let refusal = RemovalRefusal::BadSignature;
             return Applied {
                 outcome: Removal::Refused(refusal.clone()),
@@ -1004,10 +1020,27 @@ impl Roster {
             self.churn.record(remover, signed_at, now);
         }
 
-        if self.tombstones.contains_key(&message.subject) {
+        // A sync says that a device was removed, and not by whom or why, so it is
+        // logged as the word of whoever sent it. The signed removal knows better.
+        if let Some(known) = self.tombstones.get_mut(&message.subject) {
+            let ledger = if known.removed_at.is_empty() {
+                known.reason = message.reason;
+                known.removed_at.clone_from(&message.removed_at);
+                remover.clone_into(&mut known.removed_by);
+                vec![LedgerEntry::inbound(
+                    &message.subject,
+                    None,
+                    LedgerEvent::DeviceRemoved {
+                        removed_by: remover.to_owned(),
+                        reason: message.reason,
+                    },
+                )]
+            } else {
+                Vec::new()
+            };
             return Applied {
                 outcome: Removal::AlreadyRemoved,
-                ledger: Vec::new(),
+                ledger,
             };
         }
 
@@ -1043,7 +1076,7 @@ impl Roster {
         if digest_of(message.epoch, &message.devices) != message.digest {
             return Applied {
                 outcome: Sync::BadDigest,
-                ledger: Vec::new(),
+                ledger: refused_sync(sender, "its view of the family was damaged"),
             };
         }
         if !self.is_active(sender) {
@@ -1051,7 +1084,7 @@ impl Roster {
                 outcome: Sync::Refused {
                     sender: sender.to_owned(),
                 },
-                ledger: Vec::new(),
+                ledger: refused_sync(sender, "it is not in the family"),
             };
         }
         if message.epoch == self.epoch && message.devices == self.sync_devices() {
@@ -1084,7 +1117,9 @@ impl Roster {
                 }
                 Some(_) if reported.state == DeviceState::Removed => {
                     if reported.device_id == self.self_id {
-                        self.removed_me.insert(sender.to_owned());
+                        if self.removed_me.insert(sender.to_owned()) {
+                            ledger.push(self.removal_of_self(sender, RemovalReason::Removed));
+                        }
                         ledger.extend(self.split_ledger(sender));
                     } else if !self.tombstones.contains_key(&reported.device_id) {
                         removals_applied += 1;
@@ -1347,19 +1382,23 @@ impl Roster {
 
         self.removed_me.insert(remover.to_owned());
         self.epoch = self.epoch.max(message.epoch);
-        let mut ledger = vec![LedgerEntry::inbound(
-            remover,
-            None,
-            LedgerEvent::DeviceRemoved {
-                removed_by: remover.to_owned(),
-                reason: message.reason,
-            },
-        )];
+        let mut ledger = vec![self.removal_of_self(remover, message.reason)];
         ledger.extend(self.split_ledger(remover));
         Applied {
             outcome: Removal::AboutSelf,
             ledger,
         }
+    }
+
+    fn removal_of_self(&self, remover: &str, reason: RemovalReason) -> LedgerEntry {
+        LedgerEntry::inbound(
+            &self.self_id,
+            None,
+            LedgerEvent::DeviceRemoved {
+                removed_by: remover.to_owned(),
+                reason,
+            },
+        )
     }
 
     fn admit(&mut self, subject: &VouchedSubject, introduced_by: &str) -> Vec<LedgerEntry> {
@@ -1372,6 +1411,8 @@ impl Roster {
             },
         );
         self.devices.insert(subject.device_id.clone(), record);
+        // Whatever was waiting to be decided about it has been.
+        self.held.remove(&subject.device_id);
         vec![entry]
     }
 
@@ -1445,6 +1486,16 @@ impl Roster {
             Vec::new()
         }
     }
+}
+
+fn refused_sync(sender: &str, why: &str) -> Vec<LedgerEntry> {
+    vec![LedgerEntry::inbound(
+        sender,
+        None,
+        LedgerEvent::MessageRefused {
+            reason: why.to_owned(),
+        },
+    )]
 }
 
 fn parse_identity(encoded: &str) -> Result<IdentityPublicKey, VouchRefusal> {
