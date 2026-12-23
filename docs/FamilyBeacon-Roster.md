@@ -476,15 +476,16 @@ Try mode has step 5's client-side half only, and says so.
 
 Which Sund accounts this requires
 
-Sund PRD 0.4 adds an optional per-account administration model: an account is
-`flat` (the default — every device registers as an admin and may revoke any
-other) or `managed` (revoking another device and minting an invitation are
-restricted to devices holding an `admin` role). Sund ships both; which one an
-account runs is chosen at provisioning and cannot be changed afterwards.
+Sund has an optional per-account administration model (since its PRD 0.4, built
+in September 2026): an account is `flat` (the default — every device registers
+as an admin and may revoke any other) or `managed` (revoking another device and
+minting an invitation are restricted to devices holding an `admin` role). Which
+one an account runs is chosen at provisioning (`sund admin account create`,
+where `flat` is the default) and cannot be changed afterwards.
 
-**Family Beacon provisions `flat` accounts.** This was an assumption before 0.4
-existed and is now a requirement, because the modes are not interchangeable
-underneath this spec:
+**Family Beacon provisions `flat` accounts.** This was an assumption while Sund
+had only one kind of account and is now a requirement, because the modes are not
+interchangeable underneath this spec:
 
 - The rule above — any active device may remove any other — is exactly `flat`.
   A managed account would refuse step 5 for a member device, and the removal
@@ -492,7 +493,7 @@ underneath this spec:
   already done, but the subject's keys and queues survive on the server. That is
   strictly worse than either mode alone, and nothing in this spec or Sund's
   recovers from it.
-- **A device may always remove itself** holds in either mode. Sund 0.4 makes
+- **A device may always remove itself** holds in either mode. Sund makes
   self-revocation unconditional for exactly the reason this section gives — it
   is the only remedy a member has against a privileged peer — so step 5 works
   for a device removing itself even in a managed account.
@@ -500,7 +501,7 @@ underneath this spec:
 The cross-repo conflict, raised not resolved
 
 Sund's managed mode is the "admin" this section argues against, offered as a
-server-enforced option. Sund 0.4 records the conflict on its side (`Sund-PRD.md`
+server-enforced option. Sund records the conflict on its side (`Sund-PRD.md`
 → Threat model → Administration quotes this section's argument as the case
 against its own feature) and does not overrule it: `flat` stays Sund's default,
 `managed` is opt-in per account, and Sund takes no position on which a family
