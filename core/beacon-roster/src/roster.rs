@@ -114,8 +114,8 @@ pub enum VouchRefusal {
         /// The device whose key would have changed.
         subject: String,
     },
-    /// As many admissions as a family can have devices are already waiting for
-    /// this device's user.
+    /// This introducer already has as many admissions waiting for this device's
+    /// user as a family can have devices.
     TooManyWaiting,
 }
 
@@ -139,7 +139,10 @@ impl std::fmt::Display for VouchRefusal {
                 write!(f, "`{subject}` presented a different identity key")
             }
             Self::TooManyWaiting => {
-                write!(f, "too many devices are already waiting for approval")
+                write!(
+                    f,
+                    "its introducer already has too many devices waiting for approval"
+                )
             }
         }
     }
@@ -778,7 +781,12 @@ impl Roster {
                     ledger: Vec::new(),
                 };
             }
-            if self.held.len() >= MAX_ACTIVE_DEVICES {
+            // Counted per introducer, so that nobody can use up the others' places.
+            let theirs = self
+                .held
+                .values()
+                .filter(|held| held.introducer == introducer);
+            if theirs.count() >= MAX_ACTIVE_DEVICES {
                 return self.refuse_vouch(&subject_id, VouchRefusal::TooManyWaiting);
             }
             self.held.insert(

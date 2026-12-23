@@ -163,3 +163,13 @@ spec revision; a revision closes them by updating `Status`. Format and rules:
 - Why: storing them needs the log's types to be readable as well as writable, which
   they are not today.
 - Status: open, to be fixed with slice 1's screens
+
+## 2026-12-23 — There is a limit to how many admissions can wait
+- Spec: FamilyBeacon-Roster.md, the churn budget — "Over budget means held for
+  approval, not rejected".
+- Actual: when 20 vouches from the same member are waiting on a phone, that
+  member's next one is refused, with a line in the log.
+- Why: without a limit one member could fill another's phone. It is counted per
+  member, so it only ever costs the one who caused it, and 20 is as many devices
+  as a family can have.
+- Status: open. Proposed resolution: accept as-is and say so in the spec.

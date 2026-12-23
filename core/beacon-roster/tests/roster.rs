@@ -1818,7 +1818,17 @@ fn a_member_cannot_fill_the_waiting_room() {
     for n in 0..100 {
         admit(&mut roster, &bob, &device(&format!("dev_f{n}"), 100 + n));
     }
-    assert!(roster.held_admissions().len() <= MAX_ACTIVE_DEVICES);
+    assert_eq!(roster.held_admissions().len(), MAX_ACTIVE_DEVICES);
+
+    // The places are Bob's own. Alice, over her budget too, still gets hers.
+    for n in 0..MAX_MEMBERSHIP_EVENTS_PER_DEVICE_PER_DAY {
+        let joiner = device(&format!("dev_a{n}"), 210 + u8::try_from(n).expect("small"));
+        admit(&mut roster, &alice, &joiner);
+    }
+    assert!(matches!(
+        admit(&mut roster, &alice, &device("dev_LATE", 90)),
+        Admission::Held { .. }
+    ));
 }
 
 #[test]
