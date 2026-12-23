@@ -79,8 +79,8 @@ pub enum LedgerEvent {
     /// The encrypted session with a peer started over. Ordinary after a
     /// reinstall or a lost message, and worth noticing if it keeps happening.
     SessionRestarted,
-    /// The keys the server handed out for a peer are not the ones the family
-    /// approved, so nothing was encrypted to them.
+    /// The server did not hand out the keys the family approved for a peer: it
+    /// had others, or none. Nothing was encrypted to them.
     KeysRefused {
         /// Why, in words that can be shown.
         reason: String,

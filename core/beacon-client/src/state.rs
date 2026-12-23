@@ -42,7 +42,9 @@
 //! The session pickles inside are separately encrypted under a key derived from
 //! the identity seed ([`crate::Seeds`]), so a leaked blob still yields no
 //! session state — but it does yield the outbox, which is why the paragraph
-//! above is a requirement and not a suggestion.
+//! above is a requirement and not a suggestion. Beside the outbox, also in the
+//! clear: messages waiting for a channel to open, and the private seeds of every
+//! queue.
 
 use beacon_roster::RosterSnapshot;
 use serde::{Deserialize, Serialize};

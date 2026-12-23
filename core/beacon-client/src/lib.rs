@@ -79,7 +79,7 @@ pub mod views;
 
 pub use client::{Client, Profile};
 pub use error::ClientError;
-pub use exchange::{Drained, HeldRow, Pumped, Received, Reconciled, Removed};
+pub use exchange::{Drained, HeldRow, Pumped, Received, Reconciled};
 pub use pairing::{JoinCard, Joiner, Welcome};
 pub use seeds::{SEED_BYTES, Seeds};
 pub use state::STATE_VERSION;

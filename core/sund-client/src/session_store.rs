@@ -111,6 +111,9 @@ pub struct StoredPeer {
     /// Whether [`Self::replaced`] may become current again.
     #[serde(default)]
     pub replaced_resumable: bool,
+    /// Ids of sessions that are over and must not be reopened by an old message.
+    #[serde(default)]
+    pub finished: Vec<String>,
 }
 
 /// Everything the session layer needs to come back after process death.
@@ -140,16 +143,19 @@ pub struct SessionStore {
 pub fn export(manager: &SessionManager, pickle_key: &[u8; 32]) -> SessionStore {
     let peers = manager
         .peer_states()
-        .map(|(device_id, keys, session, replaced)| StoredPeer {
-            device_id: device_id.to_owned(),
-            identity_pk: keys.identity.to_base64(),
-            curve25519: keys.curve25519.to_base64(),
-            fallback_key: keys.fallback_key.to_base64(),
-            fallback_key_id: keys.fallback_key_id.clone(),
-            session: session.map(|session| session.pickle().encrypt(pickle_key)),
-            replaced: replaced.map(|replaced| replaced.session.pickle().encrypt(pickle_key)),
-            replaced_resumable: replaced.is_some_and(|replaced| replaced.resumable),
-        })
+        .map(
+            |(device_id, keys, session, replaced, finished)| StoredPeer {
+                device_id: device_id.to_owned(),
+                identity_pk: keys.identity.to_base64(),
+                curve25519: keys.curve25519.to_base64(),
+                fallback_key: keys.fallback_key.to_base64(),
+                fallback_key_id: keys.fallback_key_id.clone(),
+                session: session.map(|session| session.pickle().encrypt(pickle_key)),
+                replaced: replaced.map(|replaced| replaced.session.pickle().encrypt(pickle_key)),
+                replaced_resumable: replaced.is_some_and(|replaced| replaced.resumable),
+                finished: finished.to_vec(),
+            },
+        )
         .collect();
 
     SessionStore {
@@ -217,7 +223,7 @@ pub fn import(
             session,
             resumable: peer.replaced_resumable,
         });
-        manager.restore_peer(keys, open(&peer.session)?, replaced);
+        manager.restore_peer(keys, open(&peer.session)?, replaced, peer.finished.clone());
     }
 
     Ok(manager)

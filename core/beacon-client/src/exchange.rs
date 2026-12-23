@@ -8,6 +8,8 @@
 //!   acknowledge()   now the server may forget what was read
 //!   pump_outbox()   send what is queued
 //!   snapshot()
+//!   reconcile()     compare with the server's list, and lock removed devices out
+//!   snapshot()
 //! ```
 //!
 //! The order is not a style. The process can die between any two of these, and
@@ -22,8 +24,10 @@
 //!   empty is the trace that leaves, so [`Client::open`] marks those peers and
 //!   the next pump opens a fresh session with each before it sends anything.
 //!
-//! Both depend on the blob being stored in between, so [`Client::acknowledge`]
-//! and [`Client::pump_outbox`] refuse to run on state that has not been through
+//! A removal is the third: once the server has locked a device out, the family
+//! must be able to say who did it. Everything here depends on the blob being
+//! stored in between, so [`Client::acknowledge`], [`Client::pump_outbox`] and
+//! [`Client::reconcile`] refuse to run on state that has not been through
 //! [`Client::snapshot`].
 //!
 //! # What is decided here
@@ -47,7 +51,7 @@ use beacon_protocol::roster::{
 use beacon_protocol::{Outcome, receive};
 use beacon_roster::Applied;
 use beacon_roster::pairing::{OfferRefusal, accept_offer, offered, relay_target};
-use beacon_roster::roster::{Admission, ServerFinding};
+use beacon_roster::roster::{Admission, Roster, ServerFinding};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sund_client::bundle::{PeerKeys, SignedBundle};
@@ -55,7 +59,6 @@ use sund_client::client::SundError;
 use sund_client::identity::IdentityPublicKey;
 use sund_client::outbox::{DeferReason, Enqueue};
 use sund_client::rfc3339;
-use sund_client::session::SessionError;
 use sund_client::transport::{Priority, Transport, TransportError};
 
 use crate::client::Client;
@@ -70,8 +73,13 @@ const MEMBERSHIP_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// whose answer was lost, so they arrive close together.
 const REMEMBERED_IDS: usize = 256;
 
-/// How many offers may wait for the vouch that makes sense of them.
-const MAX_PARKED: usize = 2 * beacon_roster::MAX_ACTIVE_DEVICES;
+/// How many offers brought by one member may wait for the vouch that makes sense
+/// of them. Counted per member, so that nobody can take up the others' room.
+const MAX_PARKED: usize = beacon_roster::MAX_ACTIVE_DEVICES;
+
+/// How long leaving waits for the rest of the family to be told. After that the
+/// server is told anyway: nobody can be kept in by a queue that will not empty.
+const LEAVING_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How many messages may wait for a channel to open.
 const MAX_WAITING: usize = 200;
@@ -131,17 +139,9 @@ pub struct Reconciled {
     pub revoked: Vec<String>,
     /// Members the server no longer lists.
     pub missing: Vec<String>,
+    /// Devices this one has removed, that the server has now locked out.
+    pub locked_out: Vec<String>,
     /// What stopped the follow-up work, if anything did. The findings stand.
-    pub interrupted: Option<ClientError>,
-}
-
-/// What [`Client::remove_device`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Removed {
-    /// Whether the server has locked the device out. If not, the family still
-    /// treats it as removed, and [`Client::reconcile`] tries the server again.
-    pub locked_out: bool,
-    /// Why the server has not, if it was asked and did not.
     pub interrupted: Option<ClientError>,
 }
 
@@ -193,7 +193,6 @@ struct PeerState {
     /// Whether to open a new session before sending anything more.
     reopen: bool,
     /// Whether the ledger says that the server's keys for this peer were refused.
-    /// Asked for at every pump while `reopen` is set, and worth one line.
     keys_refused: bool,
     /// When a session was last reopened because the peer could not be read.
     reopened_at_secs: u64,
@@ -210,6 +209,8 @@ struct Waiting {
     peer: String,
     message_type: MessageType,
     body: serde_json::Value,
+    #[serde(default)]
+    coalesce_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,7 +320,7 @@ impl Client {
     /// Queues answers but sends nothing: see the module documentation for what
     /// has to happen between this and [`Self::acknowledge`].
     pub fn drain(&mut self, now: SystemTime) -> Applied<Drained> {
-        let mut ledger = Vec::new();
+        let mut ledger = std::mem::take(&mut self.unlogged);
         let mut drained = Drained::default();
 
         let mut trouble = Trouble::default();
@@ -461,28 +462,52 @@ impl Client {
     ///
     /// [`ClientError::Rng`] if the platform has no secure random source.
     pub fn sync_roster(&mut self, now: SystemTime) -> Result<Applied<()>, ClientError> {
-        let mut ledger = Vec::new();
-        for peer in self.other_members() {
-            if self.transport.can_send(&peer) {
-                self.enqueue_sync(&peer, now, &mut ledger)?;
+        self.logged(|client, ledger| {
+            for peer in client.other_members() {
+                if client.transport.can_send(&peer) {
+                    client.enqueue_sync(&peer, now, ledger)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Run something that may fail halfway, and lose no ledger entry if it does.
+    pub(crate) fn logged<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self, &mut Vec<LedgerEntry>) -> Result<T, ClientError>,
+    ) -> Result<Applied<T>, ClientError> {
+        let mut ledger = std::mem::take(&mut self.unlogged);
+        let result = work(self, &mut ledger);
+        if !ledger.is_empty() {
+            self.unsaved.set(true);
+        }
+        match result {
+            Ok(outcome) => Ok(Applied { outcome, ledger }),
+            Err(error) => {
+                self.unlogged = ledger;
+                Err(error)
             }
         }
-        Ok(Applied {
-            outcome: (),
-            ledger,
-        })
     }
 
     /// Compare the server's device list with the family, and act on the result.
     ///
     /// The server is believed when it takes a device away and never when it adds
-    /// one. Also finishes any removal by this device that the server has not
-    /// carried out yet.
+    /// one. Also has the server lock out every device this one has removed. For
+    /// this device itself, which has left, that waits until the family has been
+    /// told, but no longer than a day.
+    ///
+    /// Call it at every wake, and directly after [`Self::remove_device`]: a lost
+    /// phone should not wait.
     ///
     /// # Errors
     ///
-    /// Any [`ClientError`] from asking for the list. Nothing has changed then.
-    pub fn reconcile(&mut self) -> Result<Applied<Reconciled>, ClientError> {
+    /// [`ClientError::State`] if the state has not been through
+    /// [`Self::snapshot`] since it last changed, and otherwise any
+    /// [`ClientError`] from asking for the list. Nothing has changed then.
+    pub fn reconcile(&mut self, now: SystemTime) -> Result<Applied<Reconciled>, ClientError> {
+        self.require_saved()?;
         let listed = self.server_device_list()?;
         let applied = self.roster.reconcile_server_list(&listed);
 
@@ -513,18 +538,26 @@ impl Client {
 
         let mut trouble = Trouble::default();
         for device in listed.iter().filter(|device| !device.revoked) {
-            let mine = self
+            let Some(tombstone) = self
                 .roster
                 .tombstone(&device.device_id)
-                .is_some_and(|tombstone| tombstone.removed_by == self.device_id());
-            // Leaving takes effect last, so that the family hears of it.
-            let leaving = device.device_id == self.device_id();
-            if !mine || (leaving && !self.outbox.is_empty()) {
+                .filter(|tombstone| tombstone.removed_by == self.device_id())
+            else {
+                continue;
+            };
+            let told = self.outbox.is_empty() && self.exchange.waiting.is_empty();
+            let overdue = rfc3339::parse(&tombstone.removed_at)
+                .is_none_or(|removed| removed + LEAVING_GRACE <= now);
+            if device.device_id == self.device_id() && !told && !overdue {
                 continue;
             }
-            let revoked = self.device.revoke_device(&device.device_id);
-            if !trouble.passes(revoked.map_err(ClientError::from)) {
-                break;
+            match self.device.revoke_device(&device.device_id) {
+                Ok(()) => outcome.locked_out.push(device.device_id.clone()),
+                Err(error) => {
+                    if !trouble.passes(Err(error.into())) {
+                        break;
+                    }
+                }
             }
         }
         outcome.interrupted = trouble.first;
@@ -538,11 +571,12 @@ impl Client {
 
     /// Remove a device from the family, for good.
     ///
-    /// Takes effect here at once and is queued for everybody else. The server is
-    /// asked to lock the device out before this returns, because a lost phone
-    /// should not wait for the next pump. Naming this device means leaving: that
-    /// is always allowed, and the server is told by [`Self::reconcile`] once the
-    /// family has been.
+    /// Takes effect here at once and is queued for everybody else. Asks the
+    /// server for nothing: store the state and call [`Self::reconcile`] straight
+    /// away, which locks the device out. In the other order, a crash in between
+    /// would leave a device that is gone and nobody who can say why.
+    ///
+    /// Naming this device means leaving, which is always allowed.
     ///
     /// # Errors
     ///
@@ -553,44 +587,35 @@ impl Client {
         subject: &str,
         reason: RemovalReason,
         now: SystemTime,
-    ) -> Result<Applied<Removed>, ClientError> {
-        if !self.roster.is_active(subject) {
+    ) -> Result<Applied<()>, ClientError> {
+        let leaving = subject == self.device_id();
+        // This device may leave even if the server has marked it revoked.
+        let present =
+            self.roster.is_active(subject) || (leaving && self.roster.tombstone(subject).is_none());
+        if !present {
             return Err(ClientError::Roster {
                 detail: format!("`{subject}` is not in the family"),
             });
         }
-        let leaving = subject == self.device_id();
         let reason = if leaving { RemovalReason::Left } else { reason };
 
-        let removal = self
-            .roster
-            .remove(subject, reason, &rfc3339::format(now), &self.identity, now)
-            .map_err(|refusal| ClientError::Roster {
-                detail: refusal.to_string(),
-            })?;
-        self.unsaved.set(true);
-        let mut ledger = removal.ledger;
-        self.broadcast(
-            &MessageType::RosterRemove,
-            &removal.outcome,
-            now,
-            &mut ledger,
-        )?;
-
-        let mut removed = Removed {
-            locked_out: false,
-            interrupted: None,
-        };
-        if !leaving {
-            match self.device.revoke_device(subject) {
-                Ok(()) | Err(SundError::NotFound) => removed.locked_out = true,
-                Err(error) => removed.interrupted = Some(error.into()),
-            }
-        }
-        self.drop_former_members(&mut ledger);
-        Ok(Applied {
-            outcome: removed,
-            ledger,
+        self.logged(|client, ledger| {
+            let removal = client
+                .roster
+                .remove(
+                    subject,
+                    reason,
+                    &rfc3339::format(now),
+                    &client.identity,
+                    now,
+                )
+                .map_err(|refusal| ClientError::Roster {
+                    detail: refusal.to_string(),
+                })?;
+            client.unsaved.set(true);
+            ledger.extend(removal.ledger);
+            client.drop_former_members(ledger);
+            client.broadcast(&MessageType::RosterRemove, &removal.outcome, now, ledger)
         })
     }
 
@@ -678,11 +703,10 @@ impl Client {
 
             let decrypted = match self.sessions.decrypt(peer, &delivery.ciphertext) {
                 Ok(decrypted) => decrypted,
-                Err(error) => {
-                    lost |= matches!(
-                        error,
-                        SessionError::SessionLost { .. } | SessionError::NoSession(_)
-                    );
+                // Whatever the reason, a peer that cannot be read may be writing
+                // on a session this device no longer has.
+                Err(_) => {
+                    lost = true;
                     ledger.push(LedgerEntry::inbound(
                         peer,
                         None,
@@ -756,7 +780,7 @@ impl Client {
                 peer,
                 Some(envelope.id),
                 LedgerEvent::MessageRefused {
-                    reason: "it is no longer in the family".to_owned(),
+                    reason: NOT_A_MEMBER.to_owned(),
                 },
             ));
             return Ok(());
@@ -825,8 +849,8 @@ impl Client {
         let mut trouble = Trouble::default();
         for peer in owed {
             let given = self.introduce_self_to(&peer, &introducer, now, ledger);
-            let done = given.is_ok();
-            if !trouble.passes(given) {
+            let done = matches!(given, Ok(true));
+            if !trouble.passes(given.map(|_| ())) {
                 break;
             }
             if let (true, Some(introducing)) = (done, &mut self.exchange.introducing) {
@@ -840,26 +864,33 @@ impl Client {
         trouble.into_result()
     }
 
+    /// Returns whether this peer is dealt with. It is not while the server hands
+    /// out the wrong keys for it, or none: one lie must not part a pair for good.
     fn introduce_self_to(
         &mut self,
         peer: &str,
         introducer: &str,
         now: SystemTime,
         ledger: &mut Vec<LedgerEntry>,
-    ) -> Result<(), ClientError> {
-        if !self.roster.is_active(peer) || !self.learn_keys_of(peer, ledger)? {
-            return Ok(());
+    ) -> Result<bool, ClientError> {
+        if !self.roster.is_active(peer) {
+            return Ok(true);
+        }
+        if !self.learn_keys_of(peer, ledger)? {
+            return Ok(false);
         }
         if peer == introducer {
-            return self.enqueue_member_info(peer, now, ledger);
+            self.enqueue_member_info(peer, now, ledger)?;
+            return Ok(true);
         }
         let offer = self.offer_address_to(peer, now)?;
         ledger.push(offered(peer));
-        self.enqueue_body(introducer, MessageType::ChannelOffer, &offer, now, ledger)
+        self.enqueue_body(introducer, MessageType::ChannelOffer, &offer, now, ledger)?;
+        Ok(true)
     }
 
     /// An offer has arrived: keep it to settle, or pass it on.
-    fn take_offer(
+    pub(crate) fn take_offer(
         &mut self,
         offer: ChannelOffer,
         from: &str,
@@ -869,10 +900,15 @@ impl Client {
         let refused = if offer.for_device != self.device_id() {
             match relay_target(&self.roster, &offer, from) {
                 Ok(target) => {
-                    return self.enqueue_body(
+                    // One per owner and recipient. A newer address replaces one
+                    // that has not gone out, so nobody can fill the queue here.
+                    let key = format!("offer:{}", offer.of);
+                    let body = serde_json::to_value(&offer)?;
+                    return self.enqueue(
                         &target,
                         MessageType::ChannelOffer,
-                        &offer,
+                        body,
+                        Some(key),
                         now,
                         ledger,
                     );
@@ -884,7 +920,8 @@ impl Client {
             // One per owner and carrier. Keyed on both, so that nobody can push
             // out an offer somebody else brought.
             parked.retain(|held| held.offer.of != offer.of || held.relayed_by != from);
-            if parked.len() < MAX_PARKED {
+            let theirs = parked.iter().filter(|held| held.relayed_by == from);
+            if theirs.count() < MAX_PARKED {
                 parked.push(Parked {
                     offer,
                     relayed_by: from.to_owned(),
@@ -950,7 +987,7 @@ impl Client {
         let owner = accepted.owner;
 
         if !self.learn_keys_of(&owner, ledger)? {
-            return Ok(true);
+            return Ok(false);
         }
         self.open_inbox_for(&owner)?;
         let seed = random_seed()?;
@@ -985,7 +1022,7 @@ impl Client {
                 &message.peer,
                 message.message_type,
                 message.body,
-                None,
+                message.coalesce_key,
                 now,
                 ledger,
             )?;
@@ -1074,17 +1111,27 @@ impl Client {
         match self.fetch_keys(peer, approved) {
             Ok(keys) => {
                 self.sessions.learn_peer(keys);
+                self.exchange.peer(peer).keys_refused = false;
                 self.unsaved.set(true);
                 Ok(true)
             }
             Err(KeysError::Unavailable(error)) => Err(error),
             Err(KeysError::Refused(reason)) => {
-                ledger.push(LedgerEntry::local(
-                    peer,
-                    LedgerEvent::KeysRefused { reason },
-                ));
+                self.ledger_refused_keys(peer, reason, ledger);
                 Ok(false)
             }
+        }
+    }
+
+    /// Say it once. The keys are asked for again at every wake until they are
+    /// right.
+    fn ledger_refused_keys(&mut self, peer: &str, reason: String, ledger: &mut Vec<LedgerEntry>) {
+        if !std::mem::replace(&mut self.exchange.peer(peer).keys_refused, true) {
+            self.unsaved.set(true);
+            ledger.push(LedgerEntry::local(
+                peer,
+                LedgerEvent::KeysRefused { reason },
+            ));
         }
     }
 
@@ -1119,14 +1166,7 @@ impl Client {
                     }
                 }
                 Err(KeysError::Refused(reason)) => {
-                    let state = self.exchange.peer(&peer);
-                    if !std::mem::replace(&mut state.keys_refused, true) {
-                        self.unsaved.set(true);
-                        ledger.push(LedgerEntry::local(
-                            &peer,
-                            LedgerEvent::KeysRefused { reason },
-                        ));
-                    }
+                    self.ledger_refused_keys(&peer, reason, ledger);
                 }
             }
         }
@@ -1229,6 +1269,11 @@ impl Client {
         self.unsaved.set(true);
         let channel = peer.to_owned();
         if !self.transport.can_send(&channel) {
+            if coalesce_key.is_some() {
+                self.exchange
+                    .waiting
+                    .retain(|held| held.peer != channel || held.coalesce_key != coalesce_key);
+            }
             if self.exchange.waiting.len() == MAX_WAITING {
                 let oldest = self.exchange.waiting.remove(0);
                 ledger.push(dropped(&oldest.peer, None, oldest.message_type, &TOO_MANY));
@@ -1237,6 +1282,7 @@ impl Client {
                 peer: channel,
                 message_type,
                 body,
+                coalesce_key,
             });
             return Ok(());
         }
@@ -1292,6 +1338,39 @@ impl Client {
     /// Looks at the roster rather than at what just happened, so it covers every
     /// way out of a family, and picks up what an earlier attempt left undone.
     fn drop_former_members(&mut self, ledger: &mut Vec<LedgerEntry>) {
+        let gone = |roster: &Roster, device: &str| {
+            roster
+                .record(device)
+                .is_some_and(|record| !record.is_active())
+        };
+        let (dropped_messages, waiting) = std::mem::take(&mut self.exchange.waiting)
+            .into_iter()
+            .partition(|waiting| gone(&self.roster, &waiting.peer));
+        self.exchange.waiting = waiting;
+        let dropped_messages: Vec<Waiting> = dropped_messages;
+        for lost in dropped_messages {
+            ledger.push(dropped(&lost.peer, None, lost.message_type, &NOT_A_MEMBER));
+        }
+        let (dropped_offers, parked) = std::mem::take(&mut self.exchange.parked)
+            .into_iter()
+            .partition(|parked| {
+                gone(&self.roster, &parked.offer.of) || gone(&self.roster, &parked.relayed_by)
+            });
+        self.exchange.parked = parked;
+        let dropped_offers: Vec<Parked> = dropped_offers;
+        for lost in dropped_offers {
+            ledger.push(LedgerEntry::inbound(
+                &lost.relayed_by,
+                None,
+                LedgerEvent::ChannelOfferRefused {
+                    reason: NOT_A_MEMBER.to_owned(),
+                },
+            ));
+        }
+        self.exchange
+            .peers
+            .retain(|peer, _| !gone(&self.roster, peer));
+
         for peer in self.transport.channel_ids() {
             if self.roster.is_active(&peer) {
                 continue;
@@ -1300,10 +1379,6 @@ impl Client {
             for lost in self.outbox.forget_peer(&peer) {
                 self.ledger_drop(lost.id, &lost.peer, &lost.reason, ledger);
             }
-            self.exchange.waiting.retain(|waiting| waiting.peer != peer);
-            self.exchange
-                .parked
-                .retain(|parked| parked.offer.of != peer && parked.relayed_by != peer);
             self.exchange.peers.remove(&peer);
             self.unsaved.set(true);
 
@@ -1346,6 +1421,7 @@ impl Client {
 }
 
 const TOO_MANY: &str = "too many messages are waiting";
+const NOT_A_MEMBER: &str = "it is no longer in the family";
 
 fn dropped(
     peer: &str,

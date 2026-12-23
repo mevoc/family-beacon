@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use beacon_protocol::ledger::LedgerEntry;
 use beacon_roster::Applied;
 use beacon_roster::records::SelfDescription;
 use beacon_roster::roster::{Roster, ServerDevice};
@@ -62,6 +63,9 @@ pub struct Client {
     /// Whether anything has changed since the last snapshot. Sending and
     /// acknowledging wait for one: see [`crate::exchange`].
     pub(crate) unsaved: Cell<bool>,
+    /// Ledger entries from a call that then failed, and so had nowhere to put
+    /// them. The next call that succeeds hands them over.
+    pub(crate) unlogged: Vec<LedgerEntry>,
 }
 
 /// A device the server knows, before it belongs to a family.
@@ -212,6 +216,7 @@ impl Client {
             exchange: ExchangeState::default(),
             pickle_key: device.pickle_key,
             unsaved: Cell::new(true),
+            unlogged: Vec::new(),
         }
     }
 
@@ -321,6 +326,7 @@ impl Client {
             exchange,
             pickle_key,
             unsaved: Cell::new(false),
+            unlogged: Vec::new(),
         })
     }
 
@@ -466,6 +472,7 @@ mod tests {
     use crate::seeds::SEED_BYTES;
     use beacon_protocol::envelope::MessageType;
     use beacon_protocol::ledger::LedgerEvent;
+    use beacon_protocol::roster::ChannelOffer;
     use std::sync::Mutex;
     use std::time::Duration;
     use sund_client::http::{HttpError, HttpRequest, HttpResponse, Stamp};
@@ -812,6 +819,36 @@ mod tests {
         );
         let stored = client.snapshot().expect("encodes");
         assert!(!String::from_utf8_lossy(&stored).contains("12.7"));
+    }
+
+    #[test]
+    fn a_member_who_floods_offers_only_fills_its_own_room() {
+        let (applied, _) = founded();
+        let mut client = applied.outcome;
+        let mut ledger = Vec::new();
+        for n in 0..100 {
+            let offer = ChannelOffer {
+                of: format!("dev_invented_{n}"),
+                for_device: "dev_A".to_owned(),
+                sealed: String::new(),
+            };
+            client
+                .take_offer(offer, "dev_B", now(), &mut ledger)
+                .expect("decided");
+        }
+        let kept = 100 - ledger.len();
+        assert!(kept <= beacon_roster::MAX_ACTIVE_DEVICES, "{kept}");
+
+        ledger.clear();
+        let genuine = ChannelOffer {
+            of: "dev_D".to_owned(),
+            for_device: "dev_A".to_owned(),
+            sealed: String::new(),
+        };
+        client
+            .take_offer(genuine, "dev_C", now(), &mut ledger)
+            .expect("decided");
+        assert!(ledger.is_empty(), "there is room for it: {ledger:?}");
     }
 
     #[test]

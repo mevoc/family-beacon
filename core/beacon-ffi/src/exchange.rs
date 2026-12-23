@@ -3,7 +3,7 @@
 //! `beacon_client::Applied<T>` is generic, which cannot cross the boundary, so
 //! each outcome carries its own ledger entries here.
 
-use beacon_client::{Applied, Drained, HeldRow, Pumped, Received, Reconciled, Removed};
+use beacon_client::{Applied, Drained, HeldRow, Pumped, Received, Reconciled};
 
 use crate::error::ClientException;
 use crate::ledger::{LedgerEntryView, MessageTypeView};
@@ -101,6 +101,8 @@ pub struct ReconciledView {
     pub revoked: Vec<String>,
     /// Members the server no longer lists.
     pub missing: Vec<String>,
+    /// Devices this one has removed, that the server has now locked out.
+    pub locked_out: Vec<String>,
     /// What stopped the follow-up work, if anything did. The findings stand.
     pub interrupted: Option<ClientException>,
     /// Entries to append to the activity log.
@@ -113,27 +115,6 @@ impl From<Applied<Reconciled>> for ReconciledView {
             unapproved: value.outcome.unapproved,
             revoked: value.outcome.revoked,
             missing: value.outcome.missing,
-            interrupted: value.outcome.interrupted.map(Into::into),
-            ledger: entries(value.ledger),
-        }
-    }
-}
-
-/// What removing a device did.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct RemovedView {
-    /// Whether the server has locked the device out. **Say so if not**: the
-    /// family treats it as removed all the same, and the server is asked again.
-    pub locked_out: bool,
-    /// Why the server has not, if it was asked and did not.
-    pub interrupted: Option<ClientException>,
-    /// Entries to append to the activity log.
-    pub ledger: Vec<LedgerEntryView>,
-}
-
-impl From<Applied<Removed>> for RemovedView {
-    fn from(value: Applied<Removed>) -> Self {
-        Self {
             locked_out: value.outcome.locked_out,
             interrupted: value.outcome.interrupted.map(Into::into),
             ledger: entries(value.ledger),

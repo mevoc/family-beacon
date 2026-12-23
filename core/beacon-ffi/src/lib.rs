@@ -68,7 +68,7 @@ pub mod views;
 pub use client::{BeaconClient, Enrolled, enroll, generate_seeds, open};
 pub use error::ClientException;
 pub use exchange::{
-    DrainedView, HeldRowView, PumpedView, ReceivedView, ReconciledView, RemovedView, ResolvedView,
+    DrainedView, HeldRowView, PumpedView, ReceivedView, ReconciledView, ResolvedView,
 };
 pub use ledger::{
     DenyReasonView, DirectionView, FeatureView, LedgerEntryView, LedgerEventView, MessageTypeView,

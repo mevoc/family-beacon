@@ -67,7 +67,7 @@
     <string name="ledger_send_dropped">Skickades aldrig: %1$s till %2$s, eftersom %3$s.</string>
     <string name="ledger_message_refused">Något från %1$s godtogs inte: %2$s.</string>
     <string name="ledger_session_restarted">Den krypterade förbindelsen med %1$s startades om.</string>
-    <string name="ledger_keys_refused">Servern lämnade ut fel nycklar för %1$s, så inget skickades dit: %2$s.</string>
+    <string name="ledger_keys_refused">Servern lämnade inte ut rätt nycklar för %1$s, så inget skickades dit: %2$s.</string>
     <string name="ledger_consent_granted">Du slog på för %1$s: %2$s.</string>
     <string name="ledger_consent_revoked">Du stängde av för %1$s: %2$s.</string>
     <string name="ledger_peer_granted">%1$s slog på för dig: %2$s.</string>

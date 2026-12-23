@@ -6,9 +6,7 @@ use std::time::SystemTime;
 use beacon_client::Client;
 
 use crate::error::ClientException;
-use crate::exchange::{
-    DrainedView, HeldRowView, PumpedView, ReconciledView, RemovedView, ResolvedView,
-};
+use crate::exchange::{DrainedView, HeldRowView, PumpedView, ReconciledView, ResolvedView};
 use crate::ledger::{LedgerEntryView, RemovalReasonView};
 use crate::views::{MemberRowView, ProfileView, SeedsView, ServerDeviceRowView};
 
@@ -39,10 +37,12 @@ pub struct Enrolled {
 /// 3. [`BeaconClient::acknowledge`]
 /// 4. [`BeaconClient::pump_outbox`]
 /// 5. store the ledger entries, and [`BeaconClient::snapshot`]
+/// 6. [`BeaconClient::reconcile`]
+/// 7. store the ledger entries, and [`BeaconClient::snapshot`]
 ///
-/// The app can be killed between any two of these. Steps 3 and 4 fail with
+/// The app can be killed between any two of these. Steps 3, 4 and 6 fail with
 /// [`ClientException::State`] if something has changed since the last snapshot,
-/// because then a message could be lost for good. Store the ledger entries
+/// because then a message or a removal could be lost for good. Store the ledger entries
 /// before the snapshot: the other way round, a crash in between leaves an event
 /// that happened and is in no log.
 #[derive(uniffi::Object)]
@@ -184,18 +184,24 @@ impl BeaconClient {
         Ok(applied.ledger.into_iter().map(Into::into).collect())
     }
 
-    /// Compare the server's device list with the family, and act on the result.
+    /// Compare the server's device list with the family, act on the result, and
+    /// have the server lock out the devices this one has removed.
     ///
     /// # Errors
     ///
-    /// Any [`ClientException`] from asking for the list. Nothing has changed
-    /// then.
-    pub fn reconcile(&self) -> Result<ReconciledView, ClientException> {
-        Ok(self.locked().reconcile()?.into())
+    /// [`ClientException::State`] if there are unsaved changes, and otherwise any
+    /// [`ClientException`] from asking for the list. Nothing has changed then.
+    pub fn reconcile(&self, now: SystemTime) -> Result<ReconciledView, ClientException> {
+        Ok(self.locked().reconcile(now)?.into())
     }
 
     /// Remove a device from the family, for good. Naming this device means
     /// leaving.
+    ///
+    /// **Store the result and call [`BeaconClient::reconcile`] straight away.**
+    /// That is what locks the device out of the server. If it cannot be reached,
+    /// tell the user: the family treats the device as removed all the same, and
+    /// the next reconcile tries again.
     ///
     /// # Errors
     ///
@@ -206,9 +212,9 @@ impl BeaconClient {
         device_id: &str,
         reason: RemovalReasonView,
         now: SystemTime,
-    ) -> Result<RemovedView, ClientException> {
-        let removed = self.locked().remove_device(device_id, reason.into(), now)?;
-        Ok(removed.into())
+    ) -> Result<Vec<LedgerEntryView>, ClientException> {
+        let applied = self.locked().remove_device(device_id, reason.into(), now)?;
+        Ok(applied.ledger.into_iter().map(Into::into).collect())
     }
 
     /// Admissions waiting for this device's user.

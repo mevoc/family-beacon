@@ -253,7 +253,9 @@ three things about them were settled in the building:
   what was read before the network went still has to be stored.
 
 Also there: `sync_roster`, `reconcile`, `remove_device`, and approving or denying
-an admission that is held. **Joining is built and not exposed.** `beacon-client`'s
+an admission that is held. `remove_device` asks the server for nothing: the app
+stores the state and calls `reconcile`, which has the server lock the device out.
+Its answer says whether that worked, and the screen should too. **Joining is built and not exposed.** `beacon-client`'s
 `pairing` module does everything except carry the two values between the phones.
 What the QR code and the reply contain is specified nowhere, and it is a decision
 about cryptography. No app can reach the module until that is settled.

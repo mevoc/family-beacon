@@ -172,7 +172,19 @@ struct PeerState {
     keys: PeerKeys,
     session: Option<Session>,
     replaced: Option<Replaced>,
+    /// Ids of sessions that are over, oldest first.
+    ///
+    /// In fallback-key mode a first message can be opened more than once: the key
+    /// that reads it is not used up. A host that kept one could send it again and
+    /// have this device move to a session its peer no longer has, after which the
+    /// peer reads nothing. So a session that has been let go never comes back.
+    finished: Vec<String>,
 }
+
+/// How many finished sessions to remember per peer. A host can make a pair start
+/// over about once an hour, and a first message is good for as long as the
+/// fallback key it was made with.
+const REMEMBERED_SESSIONS: usize = 512;
 
 /// The session the current one took over from, kept for reading.
 ///
@@ -199,10 +211,16 @@ impl std::fmt::Debug for Replaced {
 impl PeerState {
     /// Make `next` current, keeping the session it replaces.
     fn replace_session(&mut self, next: Session, resumable: bool) {
-        self.replaced = self
+        let kept = self
             .session
             .replace(next)
             .map(|session| Replaced { session, resumable });
+        if let Some(over) = std::mem::replace(&mut self.replaced, kept) {
+            if self.finished.len() == REMEMBERED_SESSIONS {
+                self.finished.remove(0);
+            }
+            self.finished.push(over.session.session_id());
+        }
     }
 
     /// Read a message with whichever held session it belongs to.
@@ -431,6 +449,7 @@ impl SessionManager {
                 state.keys = keys;
                 state.session = None;
                 state.replaced = None;
+                state.finished = Vec::new();
             }
             None => {
                 let device_id = keys.device_id.clone();
@@ -440,6 +459,7 @@ impl SessionManager {
                         keys,
                         session: None,
                         replaced: None,
+                        finished: Vec::new(),
                     },
                 );
             }
@@ -555,6 +575,12 @@ impl SessionManager {
                     });
                 }
 
+                if state.finished.contains(&pre_key.session_id()) {
+                    return Err(SessionError::Olm(
+                        "a first message of a session that is over".to_owned(),
+                    ));
+                }
+
                 // A different session: the peer opened a new one. Passing the
                 // *verified* identity key means vodozemac rejects a message
                 // whose embedded key disagrees with what the family vouched
@@ -599,13 +625,22 @@ impl SessionManager {
     /// The sessions and verified keys, for [`crate::session_store`] to pickle.
     pub(crate) fn peer_states(
         &self,
-    ) -> impl Iterator<Item = (&str, &PeerKeys, Option<&Session>, Option<&Replaced>)> {
+    ) -> impl Iterator<
+        Item = (
+            &str,
+            &PeerKeys,
+            Option<&Session>,
+            Option<&Replaced>,
+            &[String],
+        ),
+    > {
         self.peers.iter().map(|(id, state)| {
             (
                 id.as_str(),
                 &state.keys,
                 state.session.as_ref(),
                 state.replaced.as_ref(),
+                state.finished.as_slice(),
             )
         })
     }
@@ -616,6 +651,7 @@ impl SessionManager {
         keys: PeerKeys,
         session: Option<Session>,
         replaced: Option<Replaced>,
+        finished: Vec<String>,
     ) {
         let device_id = keys.device_id.clone();
         self.peers.insert(
@@ -624,6 +660,7 @@ impl SessionManager {
                 keys,
                 session,
                 replaced,
+                finished,
             },
         );
     }
@@ -1163,5 +1200,29 @@ mod tests {
         // If Sund ever changes its clamp, this is the assertion that says the
         // rotation period has to move with it.
         assert_eq!(FALLBACK_KEY_LIFETIME, Duration::from_secs(7 * 24 * 60 * 60));
+    }
+
+    #[test]
+    fn a_first_message_opens_its_session_once() {
+        // The fallback key is not used up, so without a memory of its own this
+        // device would open the same session again whenever a host asked it to.
+        let mut p = pair();
+        let kept = p.a.encrypt("dev_B", b"kept by the host").expect("encrypts");
+        p.b.decrypt("dev_A", &kept).expect("decrypts");
+        for _ in 0..2 {
+            p.a.establish_outbound("dev_B").expect("starts over");
+            let next = p.a.encrypt("dev_B", b"next").expect("encrypts");
+            p.b.decrypt("dev_A", &next).expect("decrypts");
+        }
+
+        let key = [7u8; 32];
+        let stored = crate::session_store::export(&p.b, &key);
+        let identity = IdentityKey::from_seed(&[2u8; 32]);
+        let restored = crate::session_store::import(&stored, "dev_B", identity, &key);
+        let mut restored = restored.expect("imports");
+        assert!(p.b.decrypt("dev_A", &kept).is_err());
+        assert!(restored.decrypt("dev_A", &kept).is_err());
+        let reply = restored.encrypt("dev_A", b"still here").expect("encrypts");
+        assert!(p.a.decrypt("dev_B", &reply).is_ok(), "nothing was moved");
     }
 }

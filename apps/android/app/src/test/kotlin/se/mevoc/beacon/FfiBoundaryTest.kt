@@ -119,12 +119,10 @@ class FfiBoundaryTest {
 
         val bob = client.roster().first { !it.isSelf }.deviceId
         val removed = client.removeDevice(bob, RemovalReasonView.LOST, now)
-        assertEquals(false, removed.lockedOut)
-        assertTrue("$removed", removed.interrupted is ClientException.Network)
         assertTrue(
             "$removed",
             LedgerEventView.DeviceRemoved(client.deviceId(), RemovalReasonView.LOST) in
-                removed.ledger.map { it.event },
+                removed.map { it.event },
         )
 
         // Unsaved, so nothing may be sent.

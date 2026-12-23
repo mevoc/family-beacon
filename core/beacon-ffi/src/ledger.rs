@@ -298,8 +298,8 @@ pub enum LedgerEventView {
     },
     /// The encrypted session with a peer started over.
     SessionRestarted,
-    /// The keys the server handed out for a peer are not the ones the family
-    /// approved, so nothing was encrypted to them.
+    /// The server did not hand out the keys the family approved for a peer: it
+    /// had others, or none. Nothing was encrypted to them.
     KeysRefused {
         /// Why, in terms that can be shown.
         reason: String,

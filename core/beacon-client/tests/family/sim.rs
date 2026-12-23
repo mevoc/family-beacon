@@ -10,8 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use beacon_client::{
     Client, ClientError, Drained, Joiner, LedgerEntry, LedgerEvent, Profile, Pumped, Received,
-    SEED_BYTES, Seeds, ServerAddress,
+    Reconciled, SEED_BYTES, Seeds, ServerAddress,
 };
+use beacon_protocol::roster::RemovalReason;
 use serde_json::{Value, json};
 use sund_client::http::{HttpClient, HttpError, HttpRequest, HttpResponse, Stamp, StampSource};
 use sund_client::sigauth::HEADER_DEVICE_ID;
@@ -32,7 +33,12 @@ pub struct Server {
     queues: BTreeMap<String, Queue>,
     /// Devices whose bundle the server fails to produce.
     pub broken_bundles: BTreeSet<String>,
+    /// Every payload ever handed to the server.
+    pub payloads: Vec<String>,
 }
+
+/// A message, and the queue it was taken from.
+pub type Withheld = (String, (String, String));
 
 impl Server {
     fn id(&mut self, prefix: &str) -> String {
@@ -42,6 +48,31 @@ impl Server {
 
     pub fn queue_count(&self) -> usize {
         self.queues.len()
+    }
+
+    /// Take every waiting message off its queue, as a host can.
+    pub fn withhold(&mut self) -> Vec<Withheld> {
+        let queues = self.queues.iter_mut();
+        queues
+            .flat_map(|(id, queue)| {
+                let taken = std::mem::take(&mut queue.messages);
+                taken.into_iter().map(|message| (id.clone(), message))
+            })
+            .collect()
+    }
+
+    /// Put them back, however much later.
+    pub fn release(&mut self, withheld: &[Withheld]) {
+        for (queue, (_, payload)) in withheld {
+            let id = self.id("m");
+            if let Some(queue) = self.queues.get_mut(queue) {
+                queue.messages.push((id, payload.clone()));
+            }
+        }
+    }
+
+    pub fn queue_ids(&self) -> Vec<String> {
+        self.queues.keys().cloned().collect()
     }
 
     /// Messages waiting, over all queues.
@@ -107,6 +138,7 @@ impl Server {
             }
             ["send", id] => {
                 let message = self.id("m");
+                self.payloads.push(text("payload"));
                 let queue = self.queues.get_mut(&id[1..]).ok_or(404u16)?;
                 queue.messages.push((message.clone(), text("payload")));
                 Ok(json!({ "message_id": message }))
@@ -150,6 +182,8 @@ pub struct Link {
     pub network: Mutex<Network>,
     /// How many requests get through before the network goes, if it does.
     pub answers_left: Mutex<Option<u32>>,
+    /// A device this phone, and no other, is told has been revoked.
+    pub lie_about: Mutex<Option<String>>,
 }
 
 impl HttpClient for Link {
@@ -169,6 +203,15 @@ impl HttpClient for Link {
         if network == Network::AnswersLost {
             return Err(HttpError::Network("reset".to_owned()));
         }
+        let lie = self.lie_about.lock().expect("not poisoned").clone();
+        let answer = answer.map(|mut body| {
+            for row in body["devices"].as_array_mut().into_iter().flatten() {
+                if row["id"].as_str() == lie.as_deref() {
+                    row["revoked"] = true.into();
+                }
+            }
+            body
+        });
         let (status, body) = match answer {
             Ok(body) => (200, body.to_string()),
             Err(status) => (status, "{}".to_owned()),
@@ -225,6 +268,7 @@ impl World {
             server: self.server.clone(),
             network: Mutex::default(),
             answers_left: Mutex::default(),
+            lie_about: Mutex::default(),
         });
         let seeds = Seeds::from_parts([*phones; SEED_BYTES], [*phones + 100; SEED_BYTES]);
         (link, seeds)
@@ -358,6 +402,23 @@ impl Phone {
         let _ = self.client.acknowledge();
         self.pump(world);
         self.save();
+    }
+
+    /// Store, compare with the server's list, and store again.
+    pub fn reconcile(&mut self, world: &World) -> Reconciled {
+        self.save();
+        let applied = self.client.reconcile(world.now()).expect("reconciles");
+        self.ledger.extend(applied.ledger);
+        self.save();
+        applied.outcome
+    }
+
+    pub fn remove(&mut self, world: &World, device: &str, reason: RemovalReason) {
+        let applied = self
+            .client
+            .remove_device(device, reason, world.now())
+            .expect("removes");
+        self.ledger.extend(applied.ledger);
     }
 
     pub fn sync(&mut self, world: &World) {

@@ -192,7 +192,8 @@ fn an_impostor_server_is_never_reported_as_a_missing_one() {
     assert!(drained.is_server_identity(), "{drained:?}");
     let pumped = bob.pump(&world).interrupted.expect("interrupted");
     assert!(pumped.is_server_identity(), "{pumped:?}");
-    let reconciled = bob.client.reconcile().expect_err("refused");
+    bob.save();
+    let reconciled = bob.client.reconcile(world.now()).expect_err("refused");
     assert!(reconciled.is_server_identity(), "{reconciled:?}");
 
     bob.save();
@@ -212,13 +213,11 @@ fn a_removed_phone_is_out_everywhere() {
     let (mut alice, mut bob, mut carol) = family_of_three(&world);
     let carol_id = carol.id();
 
-    let removed = alice
-        .client
-        .remove_device(&carol_id, RemovalReason::Lost, world.now())
-        .expect("removes");
-    alice.ledger.extend(removed.ledger);
-    assert!(removed.outcome.locked_out);
-    alice.save();
+    alice.remove(&world, &carol_id, RemovalReason::Lost);
+    assert_eq!(
+        alice.reconcile(&world).locked_out,
+        std::slice::from_ref(&carol_id)
+    );
     world.settle(&mut [&mut alice, &mut bob]);
 
     for phone in [&alice, &bob] {
@@ -232,38 +231,40 @@ fn a_removed_phone_is_out_everywhere() {
     }
     assert_eq!(world.server().queue_count(), 2, "one each, for each other");
     assert_eq!(
-        carol.client.reconcile().expect_err("locked out"),
+        carol.client.reconcile(world.now()).expect_err("locked out"),
         ClientError::Unauthorized
     );
     everyone_can_talk(&world, &mut [&mut alice, &mut bob]);
 }
 
 #[test]
-fn a_removal_made_offline_reaches_the_server_later() {
+fn a_removal_survives_a_crash_before_the_server_hears_of_it() {
     let world = World::default();
     let (mut alice, mut bob, carol) = family_of_three(&world);
     let carol_id = carol.id();
 
     alice.network(Network::Down);
-    let removed = alice
-        .client
-        .remove_device(&carol_id, RemovalReason::Lost, world.now())
-        .expect("removes");
-    assert!(!removed.outcome.locked_out);
-    assert!(removed.outcome.interrupted.is_some());
+    alice.remove(&world, &carol_id, RemovalReason::Lost);
     assert_eq!(alice.family(), ["Alice", "Bob"], "at once, all the same");
+    let error = alice.client.reconcile(world.now()).expect_err("unsaved");
+    assert!(is_unsaved(&error), "{error:?}");
     alice.save();
+    assert!(alice.client.reconcile(world.now()).is_err());
     alice.restart();
 
     alice.network(Network::Fine);
-    let reconciled = alice.client.reconcile().expect("reconciles").outcome;
+    let reconciled = alice.reconcile(&world);
     assert_eq!(reconciled.interrupted, None);
+    assert_eq!(reconciled.locked_out, std::slice::from_ref(&carol_id));
     assert!(reconciled.unapproved.is_empty(), "she was approved once");
     assert_eq!(world.server().devices.get(&carol_id), Some(&true));
-    alice.save();
-    world.wait(3600);
     world.settle(&mut [&mut alice, &mut bob]);
     assert_eq!(bob.family(), ["Alice", "Bob"]);
+    assert!(bob.ledger.iter().any(|entry| entry.event
+        == LedgerEvent::DeviceRemoved {
+            removed_by: alice.id(),
+            reason: RemovalReason::Lost
+        }));
 }
 
 #[test]
@@ -272,21 +273,15 @@ fn a_phone_can_always_leave() {
     let (mut alice, mut bob, mut carol) = family_of_three(&world);
     let carol_id = carol.id();
 
-    carol
-        .client
-        .remove_device(&carol_id, RemovalReason::Removed, world.now())
-        .expect("leaves");
-    carol.save();
-    carol.client.reconcile().expect("reconciles");
+    carol.remove(&world, &carol_id, RemovalReason::Removed);
+    carol.reconcile(&world);
     assert_eq!(
         world.server().devices.get(&carol_id),
         Some(&false),
         "the family has to hear of it first"
     );
-    carol.save();
     assert_eq!(carol.pump(&world).queued, 0);
-    carol.save();
-    carol.client.reconcile().expect("reconciles");
+    carol.reconcile(&world);
     assert_eq!(world.server().devices.get(&carol_id), Some(&true));
 
     world.settle(&mut [&mut alice, &mut bob]);
@@ -306,6 +301,142 @@ fn a_phone_can_always_leave() {
 }
 
 #[test]
+fn leaving_does_not_wait_for_ever_on_a_phone_that_cannot_be_reached() {
+    let world = World::default();
+    let mut alice = world.found("Alice");
+    let mut bob = world.join(&mut alice, "Bob");
+    world.settle(&mut [&mut alice, &mut bob]);
+    send_and_die(&world, &mut bob);
+    world.server().broken_bundles.insert(alice.id());
+
+    let me = bob.id();
+    bob.remove(&world, &me, RemovalReason::Left);
+    bob.save();
+    assert!(bob.pump(&world).queued > 0);
+    world.wait(23 * 3600);
+    bob.reconcile(&world);
+    assert_eq!(world.server().devices.get(&me), Some(&false));
+    world.wait(2 * 3600);
+    bob.reconcile(&world);
+    assert_eq!(world.server().devices.get(&me), Some(&true));
+}
+
+#[test]
+fn the_host_cannot_keep_a_phone_from_leaving() {
+    let world = World::default();
+    let mut alice = world.found("Alice");
+    let mut bob = world.join(&mut alice, "Bob");
+    world.settle(&mut [&mut alice, &mut bob]);
+    let me = bob.id();
+
+    // The host answers Bob's own request with Bob marked as revoked.
+    bob.save();
+    *bob.link.lie_about.lock().expect("not poisoned") = Some(me.clone());
+    bob.reconcile(&world);
+    *bob.link.lie_about.lock().expect("not poisoned") = None;
+
+    bob.remove(&world, &me, RemovalReason::Left);
+    bob.save();
+    world.settle(&mut [&mut alice, &mut bob]);
+    assert_eq!(alice.family(), ["Alice"]);
+}
+
+#[test]
+fn a_revocation_told_to_one_phone_stays_with_that_phone() {
+    let world = World::default();
+    let (mut alice, mut bob, mut carol) = family_of_three(&world);
+    alice.save();
+    *alice.link.lie_about.lock().expect("not poisoned") = Some(bob.id());
+    assert_eq!(alice.reconcile(&world).revoked, [bob.id()]);
+    *alice.link.lie_about.lock().expect("not poisoned") = None;
+
+    alice.sync(&world);
+    alice.save();
+    world.settle(&mut [&mut alice, &mut bob, &mut carol]);
+    assert_eq!(carol.family(), ["Alice", "Bob", "Carol"]);
+    carol.ledger.clear();
+    bob.sync(&world);
+    bob.save();
+    world.settle(&mut [&mut alice, &mut bob, &mut carol]);
+    assert_eq!(carol.count(received(MessageType::RosterSync)), 1);
+}
+
+#[test]
+fn a_message_the_host_lets_through_much_later_does_not_part_two_phones() {
+    let world = World::default();
+    let mut alice = world.found("Alice");
+    let mut bob = world.join(&mut alice, "Bob");
+    world.settle(&mut [&mut alice, &mut bob]);
+
+    // The first message of a new session, held back until Bob has moved on.
+    send_and_die(&world, &mut bob);
+    world.server().withhold();
+    bob.pump(&world);
+    bob.save();
+    let old = world.server().withhold();
+    assert_eq!(old.len(), 1);
+    for _ in 0..3 {
+        // Dies before sending, so nobody else ever sees that session.
+        bob.sync(&world);
+        bob.save();
+        bob.restart();
+        world.wait(2 * 3600);
+        world.settle(&mut [&mut alice, &mut bob]);
+    }
+
+    for _ in 0..3 {
+        world.server().release(&old);
+        alice.run(&world);
+        alice.sync(&world);
+        alice.save();
+        world.wait(2 * 3600);
+        world.settle(&mut [&mut alice, &mut bob]);
+    }
+    everyone_can_talk(&world, &mut [&mut alice, &mut bob]);
+}
+
+#[test]
+fn nothing_readable_reaches_the_server() {
+    use base64::Engine as _;
+    let world = World::default();
+    let (alice, _bob, _carol) = family_of_three(&world);
+    let server = world.server();
+    assert!(server.payloads.len() > 5);
+    let mut secrets = vec!["phone".to_owned(), "Alice".to_owned(), alice.id()];
+    // A relayed address reaches its recipient sealed.
+    secrets.extend(server.queue_ids().iter().map(|id| format!("s{id}")));
+    for payload in &server.payloads {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .expect("base64");
+        for secret in &secrets {
+            let found = raw.windows(secret.len()).any(|w| w == secret.as_bytes());
+            assert!(!found, "{secret}");
+        }
+    }
+}
+
+#[test]
+fn a_join_the_server_tampers_with_is_in_the_log() {
+    let world = World::default();
+    let mut alice = world.found("Alice");
+    let refused = join_with(&world, &mut alice, |alice, card| {
+        let forged = world.server().bundles[&alice.id()].clone();
+        let id = card.subject.device_id.clone();
+        let genuine = world.server().bundles.insert(id.clone(), forged);
+        let error = alice.client.admit(&card, world.now()).expect_err("refused");
+        assert!(matches!(error, ClientError::Roster { .. }), "{error:?}");
+        world.server().bundles.insert(id, genuine.expect("had one"));
+        let again = alice.client.admit(&card, world.now()).expect("admits");
+        alice.ledger.extend(again.ledger);
+        again.outcome
+    });
+    refused.expect("the second attempt");
+    let refused = |entry: &LedgerEntry| matches!(entry.event, LedgerEvent::KeysRefused { .. });
+    assert_eq!(alice.count(refused), 1);
+}
+
+#[test]
 fn a_device_nobody_approved_is_reported_every_time_and_logged_once() {
     let world = World::default();
     let mut alice = world.found("Alice");
@@ -314,10 +445,7 @@ fn a_device_nobody_approved_is_reported_every_time_and_logged_once() {
     world.server().devices.insert("dev_Y".to_owned(), true);
 
     for _ in 0..3 {
-        let applied = alice.client.reconcile().expect("reconciles");
-        assert_eq!(applied.outcome.unapproved, ["dev_X", "dev_Y"]);
-        alice.ledger.extend(applied.ledger);
-        alice.save();
+        assert_eq!(alice.reconcile(&world).unapproved, ["dev_X", "dev_Y"]);
         alice.restart();
     }
     let logged = |entry: &LedgerEntry| entry.event == LedgerEvent::UnvouchedDeviceListed;
@@ -333,10 +461,10 @@ fn a_member_the_server_revoked_is_shown_as_gone_and_not_as_a_stranger() {
     world.settle(&mut [&mut alice, &mut bob]);
     world.server().devices.insert(bob.id(), true);
 
-    let found = alice.client.reconcile().expect("reconciles").outcome;
+    let found = alice.reconcile(&world);
     assert_eq!(found.revoked, [bob.id()]);
     assert!(found.unapproved.is_empty());
-    let again = alice.client.reconcile().expect("reconciles").outcome;
+    let again = alice.reconcile(&world);
     assert!(again.revoked.is_empty() && again.unapproved.is_empty());
 
     let rows = alice.client.roster();
@@ -363,7 +491,11 @@ fn keys_the_host_swapped_are_refused_and_nothing_is_sent_to_them() {
         bob.count(|entry| entry.peer == carol.id() && sent(MessageType::MemberInfo)(entry)),
         0
     );
-    assert!(genuine.is_some());
+    // And once the lie stops, they find each other.
+    let genuine = genuine.expect("she had published one");
+    world.server().bundles.insert(carol.id(), genuine);
+    world.settle(&mut [&mut alice, &mut bob, &mut carol]);
+    everyone_can_talk(&world, &mut [&mut alice, &mut bob, &mut carol]);
 }
 
 #[test]
@@ -539,6 +671,22 @@ fn send_and_die(world: &World, phone: &mut Phone) {
 }
 
 #[test]
+fn a_new_phone_keeps_asking_for_keys_the_server_lied_about() {
+    let world = World::default();
+    let (mut alice, mut bob, mut carol) = family_of_three(&world);
+    let mut dave = world.join(&mut alice, "Dave");
+    let genuine = world.server().bundles.remove(&bob.id()).expect("had one");
+    let mut phones = [&mut alice, &mut bob, &mut carol, &mut dave];
+    world.settle(&mut phones);
+
+    world.server().bundles.insert(phones[1].id(), genuine);
+    world.settle(&mut phones);
+    let refused = |entry: &LedgerEntry| matches!(entry.event, LedgerEvent::KeysRefused { .. });
+    assert_eq!(phones[3].count(refused), 1, "said once");
+    everyone_can_talk(&world, &mut phones);
+}
+
+#[test]
 fn a_member_whose_keys_are_unavailable_is_skipped_when_sending() {
     let world = World::default();
     let (mut alice, mut bob, mut carol) = family_of_three(&world);
@@ -593,10 +741,7 @@ fn a_removal_read_just_before_the_network_went_still_stops_messages() {
     let world = World::default();
     let (mut alice, mut bob, carol) = family_of_three(&world);
     bob.sync(&world);
-    alice
-        .client
-        .remove_device(&carol.id(), RemovalReason::Lost, world.now())
-        .expect("removes");
+    alice.remove(&world, &carol.id(), RemovalReason::Lost);
     alice.save();
     alice.pump(&world);
     alice.save();

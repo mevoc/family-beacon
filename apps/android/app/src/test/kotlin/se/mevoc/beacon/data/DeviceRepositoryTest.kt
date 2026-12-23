@@ -73,7 +73,7 @@ class DeviceRepositoryTest {
         override fun hasUnsavedChanges() = error("not used")
         override fun heldAdmissions() = error("not used")
         override fun pumpOutbox(now: Instant, budget: UInt) = error("not used")
-        override fun reconcile() = error("not used")
+        override fun reconcile(now: Instant) = error("not used")
         override fun removeDevice(deviceId: String, reason: RemovalReasonView, now: Instant) = error("not used")
         override fun syncRoster(now: Instant) = error("not used")
     }

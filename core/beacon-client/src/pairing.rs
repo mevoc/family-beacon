@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use beacon_protocol::envelope::MessageType;
+use beacon_protocol::ledger::{LedgerEntry, LedgerEvent};
 use beacon_protocol::roster::{RosterIntroduce, VouchedSubject};
 use beacon_roster::pairing::offered;
 use beacon_roster::records::{DeviceRecord, SelfDescription, Tombstone};
@@ -43,7 +44,7 @@ use crate::exchange::KeysError;
 use crate::seeds::{Seeds, random_seed};
 
 /// What a joining phone tells the member who is letting it in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinCard {
     /// Who it is, its identity key included. This is what gets vouched for.
     pub subject: VouchedSubject,
@@ -52,7 +53,7 @@ pub struct JoinCard {
 }
 
 /// What the member tells the joining phone in return.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Welcome {
     /// The member's own device id.
     pub introducer: String,
@@ -65,6 +66,24 @@ pub struct Welcome {
     /// Where the new phone can write to the member. **A secret between the two
     /// phones.**
     pub sender_id: String,
+}
+
+// Written by hand, so that neither address can end up in a log.
+impl std::fmt::Debug for JoinCard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinCard")
+            .field("subject", &self.subject)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Welcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Welcome")
+            .field("introducer", &self.introducer)
+            .field("vouch", &self.vouch)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A phone that is known to the server and not yet to the family.
@@ -220,6 +239,15 @@ impl Client {
         card: &JoinCard,
         now: SystemTime,
     ) -> Result<Applied<Welcome>, ClientError> {
+        self.logged(|client, ledger| client.admit_logged(card, now, ledger))
+    }
+
+    fn admit_logged(
+        &mut self,
+        card: &JoinCard,
+        now: SystemTime,
+        ledger: &mut Vec<LedgerEntry>,
+    ) -> Result<Welcome, ClientError> {
         let joiner = card.subject.device_id.clone();
         if self.roster.is_active(&joiner) {
             return Err(ClientError::Roster {
@@ -236,12 +264,21 @@ impl Client {
                     detail: error.to_string(),
                 }
             })?;
-        let keys = self
-            .fetch_keys(&joiner, approved)
-            .map_err(|error| match error {
-                KeysError::Unavailable(error) => error,
-                KeysError::Refused(detail) => ClientError::Roster { detail },
-            })?;
+        let keys = match self.fetch_keys(&joiner, approved) {
+            Ok(keys) => keys,
+            Err(KeysError::Unavailable(error)) => return Err(error),
+            // The phone is right here and the server says otherwise. That is
+            // worth a line whether or not the user tries again.
+            Err(KeysError::Refused(detail)) => {
+                ledger.push(LedgerEntry::local(
+                    &joiner,
+                    LedgerEvent::KeysRefused {
+                        reason: detail.clone(),
+                    },
+                ));
+                return Err(ClientError::Roster { detail });
+            }
+        };
         let sender_id = self.open_inbox_for(&joiner)?;
         let seed = random_seed()?;
 
@@ -253,10 +290,10 @@ impl Client {
             applied.outcome = approved.outcome.unwrap_or(applied.outcome);
         }
         self.unsaved.set(true);
+        ledger.extend(applied.ledger);
         if let Admission::Refused(refusal) = applied.outcome {
             return Err(refused(refusal));
         }
-        let mut ledger = applied.ledger;
 
         self.sessions.learn_peer(keys);
         self.transport
@@ -267,37 +304,27 @@ impl Client {
 
         for peer in self.other_members() {
             if peer != joiner {
-                self.enqueue_body(
-                    &peer,
-                    MessageType::RosterIntroduce,
-                    &vouch,
-                    now,
-                    &mut ledger,
-                )?;
+                self.enqueue_body(&peer, MessageType::RosterIntroduce, &vouch, now, ledger)?;
             }
         }
-        self.enqueue_member_info(&joiner, now, &mut ledger)?;
+        self.enqueue_member_info(&joiner, now, ledger)?;
 
         let devices = self.roster.active().into_iter();
-        Ok(Applied {
-            outcome: Welcome {
-                introducer: me,
-                devices: devices
-                    .filter(|record| record.device_id != joiner)
-                    .cloned()
-                    .collect(),
-                tombstones: self.roster.tombstones().into_iter().cloned().collect(),
-                vouch,
-                sender_id,
-            },
-            ledger,
+        Ok(Welcome {
+            introducer: me,
+            devices: devices
+                .filter(|record| record.device_id != joiner)
+                .cloned()
+                .collect(),
+            tombstones: self.roster.tombstones().into_iter().cloned().collect(),
+            vouch,
+            sender_id,
         })
     }
 }
 
 /// The two ledger lines for a channel that opened in both directions at once.
-fn both_ways(peer: &str) -> [beacon_protocol::ledger::LedgerEntry; 2] {
-    use beacon_protocol::ledger::{LedgerEntry, LedgerEvent};
+fn both_ways(peer: &str) -> [LedgerEntry; 2] {
     [
         LedgerEntry::inbound(
             peer,

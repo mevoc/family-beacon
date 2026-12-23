@@ -149,24 +149,35 @@ fn a_family_forms_talks_and_loses_a_phone_through_the_client_alone() {
         }
 
         let lost = carol.client.device_id().to_owned();
-        let removed = alice
+        alice
             .client
             .remove_device(&lost, RemovalReason::Lost, SystemTime::now())
             .expect("removes");
-        assert!(removed.outcome.locked_out, "{}", relay.name);
+        alice.client.snapshot().expect("encodes");
+        let reconciled = alice.client.reconcile(SystemTime::now());
+        assert_eq!(
+            reconciled.expect("reconciles").outcome.locked_out,
+            std::slice::from_ref(&lost),
+            "{}",
+            relay.name
+        );
         alice.run(relay);
         bob.run(relay);
         assert_eq!(alice.family(), ["Alice", "Bob"], "{}", relay.name);
         assert_eq!(bob.family(), ["Alice", "Bob"], "{}", relay.name);
         assert_eq!(
-            carol.client.reconcile().expect_err("locked out"),
+            carol
+                .client
+                .reconcile(SystemTime::now())
+                .expect_err("locked out"),
             ClientError::Unauthorized,
             "{}",
             relay.name
         );
 
         // The suite's other devices share this account, and nobody approved them.
-        let found = bob.client.reconcile().expect("reconciles").outcome;
+        let found = bob.client.reconcile(SystemTime::now());
+        let found = found.expect("reconciles").outcome;
         let founder = relay.founder().device_id().to_owned();
         assert!(found.unapproved.contains(&founder), "{}", relay.name);
         assert!(!found.unapproved.contains(&lost), "she was approved once");

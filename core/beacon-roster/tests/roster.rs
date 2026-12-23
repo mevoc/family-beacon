@@ -1683,3 +1683,234 @@ fn digest_for(message: &RosterSync) -> String {
     let digest = Sha256::digest(&canonical);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+// ------------------------------- what a dishonest host or member can reach for
+
+fn listed(id: &str, revoked: bool) -> ServerDevice {
+    ServerDevice {
+        device_id: id.to_owned(),
+        revoked,
+    }
+}
+
+fn remove(roster: &mut Roster, by: &Device, subject: &str) -> Result<(), RemovalRefusal> {
+    roster
+        .remove(
+            subject,
+            RemovalReason::Removed,
+            "2026-07-26T11:00:00Z",
+            &by.identity,
+            now(),
+        )
+        .map(|_| ())
+}
+
+#[test]
+fn a_revocation_by_the_server_does_not_spread_as_a_removal() {
+    // The host may take a device away. Passed on in a sync it would come out the
+    // other end as a permanent tombstone, with an innocent member as the author.
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut alices = founded(&alice);
+    admit(&mut alices, &alice, &bob);
+    let mut carols = alices.clone();
+
+    alices.reconcile_server_list(&[listed("dev_A", false), listed("dev_B", true)]);
+    assert!(!alices.is_active("dev_B"));
+    carols.receive_sync(&alices.sync(), &alice.id);
+
+    assert!(carols.is_active("dev_B"));
+    assert!(carols.tombstone("dev_B").is_none());
+}
+
+#[test]
+fn a_device_can_leave_even_when_the_server_says_it_is_revoked() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut roster = founded(&alice);
+    admit(&mut roster, &alice, &bob);
+    roster.reconcile_server_list(&[listed("dev_A", true), listed("dev_B", false)]);
+
+    remove(&mut roster, &alice, "dev_A").expect("nobody may block leaving");
+    assert!(roster.tombstone("dev_A").is_some());
+}
+
+/// Alice's phone, on which Bob is over his budget and has vouched for `dev_X`
+/// under a key of his own choosing.
+fn with_a_forged_admission_held(alice: &Device, bob: &Device, forged: &Device) -> Roster {
+    let mut roster = founded(alice);
+    admit(&mut roster, alice, bob);
+    for n in 0..MAX_MEMBERSHIP_EVENTS_PER_DEVICE_PER_DAY {
+        let joiner = device(&format!("dev_b{n}"), 170 + u8::try_from(n).expect("small"));
+        assert_eq!(admit(&mut roster, bob, &joiner), Admission::Admitted);
+    }
+    assert!(matches!(
+        admit(&mut roster, bob, forged),
+        Admission::Held { .. }
+    ));
+    roster
+}
+
+#[test]
+fn approving_a_held_admission_never_replaces_a_member() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let real = device("dev_X", 60);
+    let mut roster = with_a_forged_admission_held(&alice, &bob, &device("dev_X", 61));
+    assert_eq!(admit(&mut roster, &alice, &real), Admission::Admitted);
+
+    assert!(roster.held_admissions().is_empty(), "it is settled");
+    roster.approve_held("dev_X");
+    assert_eq!(
+        roster.record("dev_X").expect("a member").identity_pk,
+        real.identity.public_key().to_base64()
+    );
+}
+
+#[test]
+fn a_held_admission_faces_the_rules_as_they_are_when_it_is_approved() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut roster = with_a_forged_admission_held(&alice, &bob, &device("dev_X", 61));
+    let mut n = 0;
+    while roster.active_count() < MAX_ACTIVE_DEVICES {
+        let joiner = device(&format!("dev_c{n}"), 200 + n);
+        // A budget per introducer, so each newcomer lets in the next.
+        let vouch = roster
+            .vouch_for(&joiner.subject(), &alice.identity)
+            .expect("vouch");
+        let day = Duration::from_secs(u64::from(n) * 100_000);
+        roster.receive_introduce(&vouch, &alice.id, now() + day);
+        n += 1;
+    }
+
+    assert_eq!(
+        roster.approve_held("dev_X").outcome,
+        Some(Admission::Refused(VouchRefusal::SizeCapReached {
+            active: MAX_ACTIVE_DEVICES
+        }))
+    );
+    assert_eq!(roster.active_count(), MAX_ACTIVE_DEVICES);
+}
+
+#[test]
+fn a_held_admission_is_not_swapped_under_the_users_finger() {
+    // The user approves the row on the screen. A later vouch for the same id must
+    // not change what that row stands for.
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let first = device("dev_X", 61);
+    let mut roster = with_a_forged_admission_held(&alice, &bob, &first);
+    admit(&mut roster, &bob, &device("dev_X", 62));
+
+    roster.approve_held("dev_X");
+    assert_eq!(
+        roster.record("dev_X").expect("a member").identity_pk,
+        first.identity.public_key().to_base64()
+    );
+}
+
+#[test]
+fn a_member_cannot_fill_the_waiting_room() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut roster = with_a_forged_admission_held(&alice, &bob, &device("dev_X", 61));
+    for n in 0..100 {
+        admit(&mut roster, &bob, &device(&format!("dev_f{n}"), 100 + n));
+    }
+    assert!(roster.held_admissions().len() <= MAX_ACTIVE_DEVICES);
+}
+
+#[test]
+fn a_refused_sync_is_in_the_log() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut roster = founded(&alice);
+    admit(&mut roster, &alice, &bob);
+    let mut damaged = roster.sync();
+    damaged.digest = "0".repeat(64);
+    let good = roster.sync();
+
+    for (sync, sender) in [(damaged, "dev_B"), (good, "dev_STRANGER")] {
+        let ledger = roster.receive_sync(&sync, sender).ledger;
+        assert_eq!(ledger.len(), 1, "{ledger:?}");
+        assert!(matches!(
+            ledger[0].event,
+            LedgerEvent::MessageRefused { .. }
+        ));
+    }
+}
+
+#[test]
+fn learning_from_a_sync_that_one_was_removed_is_in_the_log_once() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let mut alices = founded(&alice);
+    admit(&mut alices, &alice, &bob);
+    let mut bobs = Roster::adopt(
+        "dev_B",
+        &alice.record("dev_A"),
+        vec![alice.record("dev_A")],
+        Vec::new(),
+        0,
+        &founded(&alice)
+            .vouch_for(&bob.subject(), &alice.identity)
+            .expect("vouch"),
+    )
+    .expect("adopts")
+    .outcome;
+    remove(&mut alices, &alice, "dev_B").expect("removes");
+
+    let told: Vec<_> = (0..2)
+        .flat_map(|_| bobs.receive_sync(&alices.sync(), "dev_A").ledger)
+        .filter(|entry| matches!(entry.event, LedgerEvent::DeviceRemoved { .. }))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].peer, "dev_B", "it is about this device");
+}
+
+#[test]
+fn a_signed_removal_corrects_what_a_sync_could_only_report() {
+    let alice = device("dev_A", 1);
+    let bob = device("dev_B", 2);
+    let carol = device("dev_C", 3);
+    let dan = device("dev_D", 4);
+    let mut roster = founded(&alice);
+    for joiner in [&bob, &carol, &dan] {
+        admit(&mut roster, &alice, joiner);
+    }
+    let mut bobs = roster.clone();
+    let mut carols = roster.clone();
+    let by_carol = {
+        // Carol's phone, as far as signing goes.
+        let snapshot = RosterSnapshot {
+            self_id: "dev_C".to_owned(),
+            ..carols.export()
+        };
+        carols = Roster::import(&snapshot, "dev_C").expect("imports");
+        carols
+            .remove(
+                "dev_D",
+                RemovalReason::Lost,
+                "2026-07-26T11:00:00Z",
+                &carol.identity,
+                now(),
+            )
+            .expect("removes")
+            .outcome
+    };
+    bobs.receive_remove(&by_carol, "dev_C", now());
+
+    roster.receive_sync(&bobs.sync(), "dev_B");
+    assert!(!roster.is_active("dev_D"));
+    let corrected = roster.receive_remove(&by_carol, "dev_C", now());
+    assert!(
+        corrected.ledger.iter().any(|entry| entry.event
+            == LedgerEvent::DeviceRemoved {
+                removed_by: "dev_C".to_owned(),
+                reason: RemovalReason::Lost,
+            }),
+        "{corrected:?}"
+    );
+    assert_eq!(roster.tombstone("dev_D").expect("kept").removed_by, "dev_C");
+}
