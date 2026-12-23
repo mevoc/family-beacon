@@ -4,7 +4,8 @@ Privacy-focused, self-hosted family safety: live location, geofences, battery
 status, SOS and arrival/departure notifications between trusted family devices,
 coordinated by a small server the family runs themselves.
 
-**Status: the Rust core has begun (July 2026); no app yet.** `core/` holds
+**Status: the Rust core is well along (July 2026) and the Android app has its first
+slice (December 2026).** `core/` holds
 `beacon-protocol` (envelope codec, message registry, consent state machine,
 ledger vocabulary), `sund-client` (the signed-request form, server addresses and
 both transport-trust modes, the HTTP client, the two-plane API, the transport
@@ -21,9 +22,10 @@ actually found a family, join it, and are introduced to each other by a relayed
 sealed address), and `beacon-ffi` (UniFFI 0.32 scaffolding over the facade:
 mirror types, one exported object, the `uniffi-bindgen` binary target; the
 cdylib cross-compiles to both Android ABIs and generates Kotlin). `apps/android`
-holds the Gradle build — cargo-ndk, bindings generation and an APK carrying the
-core, with JVM tests that cross the real FFI — but **no app yet**: no activity,
-no screens. Tiers 1 and 2 plus an `android` build job run in CI.
+holds the Gradle build — cargo-ndk, bindings generation, JVM tests that cross the
+real FFI — and slice 0 of the app: onboarding, enrollment, the family list, the
+activity log, and seeds and state encrypted at rest. It cannot pair a second phone
+yet. Tiers 1 and 2 plus an `android` build job run in CI.
 `ARCHITECTURE.md` (the founding vision doc)
 defines the shape; `core/README.md` maps what exists against what does not, and
 `docs/FamilyBeacon-AndroidPlan.md` is the working plan for the Android client.
@@ -380,6 +382,7 @@ SMS command model is the thing being replaced.
   the Go + SQLite stack lock.
 - `ETHICS.md`, `PRIVACY.md` — **normative, not marketing copy** (July 2026 rewrite
   for the Sund architecture; the predecessor's versions stay with the SMS product).
+- `docs/deviations.md` — where the code departs from a spec, and why.
 - `docs/FamilyBeacon-Protocol.md` — the client-side application protocol:
   versioned envelope, message types (location/battery/sos/attention/geofence/
   consent/config/member_info/receipt), consent state machine, ledger rule, library

@@ -8,6 +8,8 @@ plugins {
     // `org.jetbrains.kotlin.android` plugin alongside it is an error rather than
     // a redundancy. One fewer version to keep in step.
     alias(libs.plugins.androidApplication)
+    alias(libs.plugins.kotlinCompose)
+    alias(libs.plugins.ksp)
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +237,10 @@ android {
         }
     }
 
+    buildFeatures {
+        compose = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -243,8 +249,17 @@ android {
     testOptions {
         unitTests {
             isReturnDefaultValues = true
+            // Robolectric reads the merged manifest and both languages' strings.
+            isIncludeAndroidResources = true
         }
     }
+}
+
+ksp {
+    // Committed, so a schema change is visible in review and a migration can be
+    // tested against the version it migrates from.
+    arg("room.schemaLocation", layout.projectDirectory.dir("schemas").asFile.absolutePath)
+    arg("room.generateKotlin", "true")
 }
 
 // The Rust has to exist before anything is compiled against it.
@@ -266,6 +281,21 @@ tasks.withType<Test>().configureEach {
 dependencies {
     implementation(variantOf(libs.jna) { artifactType("aar") })
 
+    implementation(libs.core.ktx)
+    implementation(libs.activity.compose)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.lifecycle.viewmodel)
+    implementation(libs.lifecycle.runtime)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
+    implementation(libs.coroutines.android)
+
     testImplementation(libs.junit)
     testImplementation(libs.jna)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
 }

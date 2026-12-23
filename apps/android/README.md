@@ -5,10 +5,21 @@ decision #10). The plan this follows is `docs/FamilyBeacon-AndroidPlan.md`; the
 normative documents it must not contradict are `ETHICS.md`, `PRIVACY.md` and the
 specs under `docs/`.
 
-**Status: the build is wired, the app is not written.** `assembleDebug` produces
-an APK carrying the Rust core, and the JVM tests call into it across the real
-FFI boundary. There is no activity yet — the first screens land with the slice
-that specifies them.
+**Status: slice 0.** One phone can enroll against a Sund server, found a family,
+and show the family and its activity log. It cannot add a second phone yet, and it
+shares nothing.
+
+## What is where
+
+    core/Core.kt               the Rust core's free functions, behind an interface
+    data/Vault.kt              encrypted files for the seeds and the state blob
+    data/Ledger.kt, LedgerCodec.kt   the activity log: Room, append and read only
+    data/DeviceRepository.kt   owns the Rust client; the only caller of the core
+    ui/Failure.kt              every error, sorted by what the user should do
+    ui/LedgerText.kt           one sentence per ledger event
+    ui/Onboarding.kt, Home.kt  the screens
+
+The order of the writes in `DeviceRepository.enroll` matters; its comment says why.
 
 ## Building
 
@@ -18,6 +29,9 @@ is command line. Set `ANDROID_HOME`, then:
     ./gradlew assembleDebug          # both ABIs
     ./gradlew test                   # the JVM tests, across the FFI
     ./gradlew assembleDebug -Pbeacon.abis=arm64-v8a    # one ABI, as CI does
+
+    # also enroll for real; skipped without these (see docker/compose/compose.dev.yaml)
+    SUND_PINNED_ADDRESS=sund://… SUND_PINNED_INVITATION=… ./gradlew test
 
 A non-interactive shell does not read `~/.bashrc`, and a Gradle daemon is such a
 shell. The build resolves `cargo` itself (`$CARGO`, then `~/.cargo/bin/cargo`,
@@ -54,7 +68,8 @@ Three things about that are load-bearing:
 ## Two things to know before writing the app layer
 
 - **Nothing in the core may be called from the main thread.** Every entry point
-  blocks; none is async and none takes a callback. Drive it from WorkManager.
+  blocks; none is async and none takes a callback. Go through `DeviceRepository`,
+  which also makes sure there is one call at a time.
 - **The Rust error sentences do not cross the FFI.** UniFFI generates `message`
   as `"detail=…"`, so every user-facing string is written here and localised
   here. That matters most for `ClientException.ServerIdentity`: a pin mismatch

@@ -13,10 +13,39 @@ agp = "9.3.1"
 # JVM unit tests need the ordinary jar for the host.
 jna = "5.19.1"
 junit = "4.13.2"
+# Must match the Kotlin compiler AGP's built-in Kotlin ships.
+kotlin-compose = "2.2.10"
+# KSP 2.3+ versions independently of Kotlin and supports AGP's built-in Kotlin.
+ksp = "2.3.12"
+core-ktx = "1.16.0"
+activity-compose = "1.10.1"
+compose-bom = "2025.06.01"
+lifecycle = "2.9.2"
+room = "2.7.2"
+coroutines = "1.10.2"
+# A JVM Android runtime, so the Room and resource tests need no emulator.
+robolectric = "4.15.1"
+androidx-test = "1.6.1"
 
 [libraries]
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+lifecycle-runtime = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
+room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+androidx-test-core = { module = "androidx.test:core", version.ref = "androidx-test" }
 
 [plugins]
 androidApplication = { id = "com.android.application", version.ref = "agp" }
+kotlinCompose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin-compose" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

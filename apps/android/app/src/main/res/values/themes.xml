@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only what shows before Compose draws. The app's colours are in Theme.kt. -->
+    <style name="Theme.FamilyBeacon" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+    <color name="window">#F7FAF9</color>
+    <color name="icon_background">#17594F</color>
+</resources>
